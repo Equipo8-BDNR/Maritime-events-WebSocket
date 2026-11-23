@@ -10,7 +10,7 @@ import uuid
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import websockets
@@ -31,6 +31,8 @@ AIS_URL = "wss://stream.aisstream.io/v0/stream"
 
 SHARDS = 16
 
+EVENT_TYPES = {"PositionReport", "ShipStaticData"}
+
 INSERT_CQL = """
 INSERT INTO raw_events (
     event_day,
@@ -43,6 +45,36 @@ INSERT INTO raw_events (
     received_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 """
+
+
+# Tablas de estado operativo (Etapa 2). Además de guardar el evento crudo
+# en raw_events, el consumidor mantiene al día estas tablas para consultas
+# puntuales de baja latencia.
+LATEST_CQL = """
+INSERT INTO vessel_latest (
+    mmsi, event_time, message_id, ship_name, latitude, longitude, sog, cog,
+    true_heading, rate_of_turn, nav_status, position_accuracy, raim,
+    report_second
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TIMESTAMP ?
+"""
+
+HISTORY_CQL = """
+INSERT INTO position_by_vessel_day (
+    mmsi, day, event_time, event_nanos, message_id, ship_name, latitude,
+    longitude, sog, cog, true_heading, rate_of_turn, nav_status,
+    position_accuracy, raim, report_second
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+STATIC_CQL = """
+INSERT INTO vessel_static (
+    mmsi, updated_at, name, call_sign, imo_number, ship_type, dim_a, dim_b,
+    dim_c, dim_d, max_draught, destination, eta_month, eta_day, eta_hour,
+    eta_minute, fix_type, ais_version
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TIMESTAMP ?
+"""
+
+EPOCH = datetime(1970, 1, 1)
 
 
 # --------------------------------------------------
@@ -95,6 +127,87 @@ def build_event(message):
     )
 
 
+def parse_time(value):
+    # Formato de AISStream: "2026-10-12 15:20:31.123456789 +0000 UTC"
+    value = value.replace(" +0000 UTC", "")
+    date, clock = value.split(" ")
+    hms, _, frac = clock.partition(".")
+    frac9 = (frac + "000000000")[:9]
+    dt = datetime.strptime(f"{date} {hms}.{frac9[:6]}", "%Y-%m-%d %H:%M:%S.%f")
+    sub_ms = int(frac9[3:])
+    return dt, sub_ms
+
+
+def micros(dt):
+    return (dt - EPOCH) // timedelta(microseconds=1)
+
+
+def build_derived(message):
+    """Filas para las tablas de estado operativo.
+
+    Devuelve una lista de (nombre_de_sentencia, argumentos). Si el mensaje no
+    es un PositionReport / ShipStaticData o le faltan campos, devuelve [].
+    """
+    kind = message.get("MessageType")
+    meta = message.get("MetaData") or {}
+    mmsi = get_mmsi(message)
+
+    if mmsi is None:
+        return []
+
+    body = (message.get("Message") or {})
+
+    if kind == "PositionReport":
+        p = body["PositionReport"]
+        t, sub_ms = parse_time(meta["time_utc"])
+        vals = (
+            t,
+            p["MessageID"],
+            (meta.get("ShipName") or "").strip(),
+            p["Latitude"],
+            p["Longitude"],
+            p["Sog"],
+            p["Cog"],
+            p["TrueHeading"],
+            p["RateOfTurn"],
+            p["NavigationalStatus"],
+            p["PositionAccuracy"],
+            p["Raim"],
+            p["Timestamp"],
+        )
+        return [
+            ("latest", (mmsi, *vals, micros(t))),
+            ("history", (mmsi, t.date(), vals[0], sub_ms, *vals[1:])),
+        ]
+
+    if kind == "ShipStaticData":
+        st = body["ShipStaticData"]
+        t, _ = parse_time(meta["time_utc"])
+        d, e = st["Dimension"], st["Eta"]
+        return [
+            (
+                "static",
+                (
+                    mmsi,
+                    t,
+                    st["Name"].strip(),
+                    st["CallSign"].strip(),
+                    st["ImoNumber"],
+                    st["Type"],
+                    d["A"], d["B"], d["C"], d["D"],
+                    st["MaximumStaticDraught"],
+                    st["Destination"].strip(),
+                    e["Month"], e["Day"], e["Hour"], e["Minute"],
+                    st["FixType"],
+                    st["AisVersion"],
+                    micros(t),
+                ),
+            )
+        ]
+
+    return []
+
+
 # --------------------------------------------------
 # Productor: recibe mensajes de AISStream
 # --------------------------------------------------
@@ -108,80 +221,138 @@ async def producer(queue, duration, stats):
 
     start = time.monotonic()
     last_report = start
+    backoff = 1
 
-    async with websockets.connect(
-        AIS_URL,
-        max_size=None,
-        ping_interval=20,
-        ping_timeout=20
-    ) as ws:
+    # Si el WebSocket se cae, se reconecta con espera creciente
+    # hasta completar la duración solicitada.
+    while time.monotonic() - start < duration:
 
-        await ws.send(json.dumps({
-            "APIKey": api_key,
-            "BoundingBoxes": [[[-90, -180], [90, 180]]],
-            "FilterMessageTypes": [
-                "PositionReport",
-                "ShipStaticData"
-            ]
-        }))
+        try:
 
-        print("Conectado a AISStream. Recibiendo mensajes...")
+            async with websockets.connect(
+                AIS_URL,
+                max_size=None,
+                ping_interval=20,
+                ping_timeout=20
+            ) as ws:
 
-        while True:
+                await ws.send(json.dumps({
+                    "APIKey": api_key,
+                    "BoundingBoxes": [[[-90, -180], [90, 180]]],
+                    "FilterMessageTypes": [
+                        "PositionReport",
+                        "ShipStaticData"
+                    ]
+                }))
 
-            elapsed = time.monotonic() - start
-            remaining = duration - elapsed
+                print("Conectado a AISStream. Recibiendo mensajes...")
+                backoff = 1
 
-            if remaining <= 0:
-                break
+                while True:
 
-            try:
-                raw = await asyncio.wait_for(
-                    ws.recv(),
-                    timeout=min(1.0, remaining)
-                )
-            except asyncio.TimeoutError:
-                continue
+                    elapsed = time.monotonic() - start
+                    remaining = duration - elapsed
 
-            message = json.loads(raw)
+                    if remaining <= 0:
+                        break
 
-            if "error" in message:
-                raise RuntimeError(
-                    f"Error de AISStream: {message['error']}"
-                )
+                    try:
+                        raw = await asyncio.wait_for(
+                            ws.recv(),
+                            timeout=min(1.0, remaining)
+                        )
+                    except asyncio.TimeoutError:
+                        continue
 
-            # Los mensajes de control no se guardan como eventos.
-            if "Message" not in message:
-                stats["control"] += 1
-                continue
+                    message = json.loads(raw)
 
-            stats["received"] += 1
+                    if "error" in message:
+                        raise RuntimeError(
+                            f"Error de AISStream: {message['error']}"
+                        )
 
-            event = build_event(message)
+                    # Los mensajes de control no se guardan como eventos.
+                    if message.get("MessageType") not in EVENT_TYPES:
+                        stats["control"] += 1
+                        continue
 
-            # Si la cola está llena, espera en lugar de descartar.
-            await queue.put(event)
+                    stats["received"] += 1
 
-            stats["enqueued"] += 1
+                    event = build_event(message)
 
-            now = time.monotonic()
+                    try:
+                        derived = build_derived(message)
+                    except (KeyError, TypeError, ValueError, AttributeError):
+                        # El evento crudo se guarda igual; solo se omite
+                        # la fila derivada y se contabiliza.
+                        derived = []
+                        stats["derived_skipped"] += 1
 
-            if now - last_report >= 10:
+                    # Si la cola está llena, espera en lugar de descartar.
+                    await queue.put((event, derived))
 
-                print(
-                    f"Recibidos={stats['received']} | "
-                    f"Encolados={stats['enqueued']} | "
-                    f"Guardados={stats['persisted']} | "
-                    f"Fallidos={stats['failed']} | "
-                    f"En cola={queue.qsize()}"
-                )
+                    stats["enqueued"] += 1
 
-                last_report = now
+                    now = time.monotonic()
+
+                    if now - last_report >= 10:
+
+                        print(
+                            f"Recibidos={stats['received']} | "
+                            f"Encolados={stats['enqueued']} | "
+                            f"Guardados={stats['persisted']} | "
+                            f"Fallidos={stats['failed']} | "
+                            f"En cola={queue.qsize()}"
+                        )
+
+                        last_report = now
+
+        except (
+            websockets.WebSocketException,
+            OSError,
+            asyncio.TimeoutError
+        ) as error:
+
+            stats["reconnects"] += 1
+
+            print(
+                f"Conexión con AISStream perdida "
+                f"({type(error).__name__}: {error}). "
+                f"Reintentando en {backoff} s..."
+            )
+
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, 30)
 
 
 # --------------------------------------------------
 # Consumidores: escriben en Cassandra
 # --------------------------------------------------
+
+async def execute_with_retry(loop, executor, session, statement, args):
+
+    for attempt in range(3):
+
+        try:
+
+            await loop.run_in_executor(
+                executor,
+                session.execute,
+                statement,
+                args
+            )
+
+            return True
+
+        except Exception as error:
+
+            if attempt == 2:
+
+                print(f"Error definitivo al guardar evento: {error}")
+                return False
+
+            await asyncio.sleep(2 ** attempt)
+
 
 async def worker(queue, session, prepared, executor, stats):
 
@@ -189,37 +360,31 @@ async def worker(queue, session, prepared, executor, stats):
 
     while True:
 
-        event = await queue.get()
+        event, derived = await queue.get()
 
         try:
 
-            for attempt in range(3):
+            # Evento crudo + filas de estado operativo, en paralelo.
+            jobs = [
+                execute_with_retry(
+                    loop, executor, session, prepared["raw"], event
+                )
+            ] + [
+                execute_with_retry(
+                    loop, executor, session, prepared[name], args
+                )
+                for name, args in derived
+            ]
 
-                try:
+            results = await asyncio.gather(*jobs)
 
-                    await loop.run_in_executor(
-                        executor,
-                        session.execute,
-                        prepared,
-                        event
-                    )
+            if results[0]:
+                stats["persisted"] += 1
+            else:
+                stats["failed"] += 1
 
-                    stats["persisted"] += 1
-                    break
-
-                except Exception as error:
-
-                    if attempt == 2:
-
-                        stats["failed"] += 1
-
-                        print(
-                            f"Error definitivo al guardar evento: {error}"
-                        )
-
-                    else:
-
-                        await asyncio.sleep(2 ** attempt)
+            for (name, _), ok in zip(derived, results[1:]):
+                stats[f"derived_{name}" if ok else "derived_failed"] += 1
 
         finally:
             queue.task_done()
@@ -259,7 +424,7 @@ async def main():
     args = parser.parse_args()
 
     # Variables de Cassandra.
-    hosts = os.getenv("CASSANDRA_HOSTS", "").split(",")
+    hosts = os.getenv("CASSANDRA_HOSTS", "127.0.0.1").split(",")
 
     hosts = [host.strip() for host in hosts if host.strip()]
 
@@ -291,8 +456,15 @@ async def main():
 
     session = cluster.connect("ais")
 
-    prepared = session.prepare(INSERT_CQL)
-    prepared.consistency_level = ConsistencyLevel.LOCAL_QUORUM
+    prepared = {
+        "raw": session.prepare(INSERT_CQL),
+        "latest": session.prepare(LATEST_CQL),
+        "history": session.prepare(HISTORY_CQL),
+        "static": session.prepare(STATIC_CQL),
+    }
+
+    for statement in prepared.values():
+        statement.consistency_level = ConsistencyLevel.LOCAL_QUORUM
 
     print("Conexión con Cassandra establecida.")
 
@@ -353,6 +525,14 @@ async def main():
     print(f"Guardados:      {stats['persisted']}")
     print(f"Fallidos:       {stats['failed']}")
     print(f"Control:        {stats['control']}")
+    print(f"Reconexiones:   {stats['reconnects']}")
+    print(
+        f"Derivados:      latest={stats['derived_latest']} "
+        f"history={stats['derived_history']} "
+        f"static={stats['derived_static']} "
+        f"fallidos={stats['derived_failed']} "
+        f"omitidos={stats['derived_skipped']}"
+    )
 
     if elapsed > 0:
         print(

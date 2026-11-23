@@ -1,0 +1,52 @@
+--- rate=1000 workers=1 ---
+Mensajes de muestra: 57112 | a enviar: 10000 (1000/s durante 10s) | workers: 1
+
+========== RESULTADO ==========
+Tasa objetivo:        1000 msg/s | workers: 1
+Enviados:             10000
+Guardados:            10000
+Fallidos:             0
+Filas en Cassandra:   10000  -> SIN PÉRDIDA
+Tasa de envío real:   181 msg/s
+Rendimiento total:    92 msg/s (108.7 s para vaciar)
+Cola máxima:          5000
+Latencia por evento:  p50=11.0 ms | p95=14.9 ms | p99=18.1 ms
+--- rate=1000 workers=4 ---
+Mensajes de muestra: 57112 | a enviar: 10000 (1000/s durante 10s) | workers: 4
+
+========== RESULTADO ==========
+Tasa objetivo:        1000 msg/s | workers: 4
+Enviados:             10000
+Guardados:            10000
+Fallidos:             0
+Filas en Cassandra:   10000  -> SIN PÉRDIDA
+Tasa de envío real:   659 msg/s
+Rendimiento total:    336 msg/s (29.8 s para vaciar)
+Cola máxima:          5000
+Latencia por evento:  p50=11.7 ms | p95=16.6 ms | p99=21.3 ms
+--- rate=1000 workers=8 ---
+Mensajes de muestra: 57112 | a enviar: 10000 (1000/s durante 10s) | workers: 8
+
+========== RESULTADO ==========
+Tasa objetivo:        1000 msg/s | workers: 8
+Enviados:             10000
+Guardados:            10000
+Fallidos:             0
+Filas en Cassandra:   10000  -> SIN PÉRDIDA
+Tasa de envío real:   1000 msg/s
+Rendimiento total:    740 msg/s (13.5 s para vaciar)
+Cola máxima:          2689
+Latencia por evento:  p50=10.6 ms | p95=14.4 ms | p99=18.5 ms
+--- rate=1000 workers=16 ---
+Mensajes de muestra: 57112 | a enviar: 10000 (1000/s durante 10s) | workers: 16
+
+========== RESULTADO ==========
+Tasa objetivo:        1000 msg/s | workers: 16
+Enviados:             10000
+Guardados:            10000
+Fallidos:             0
+Filas en Cassandra:   10000  -> SIN PÉRDIDA
+Tasa de envío real:   1000 msg/s
+Rendimiento total:    988 msg/s (10.1 s para vaciar)
+Cola máxima:          355
+Latencia por evento:  p50=10.3 ms | p95=21.0 ms | p99=30.2 ms

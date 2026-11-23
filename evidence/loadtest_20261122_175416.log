@@ -1,0 +1,149 @@
+== Benchmark de ingesta (20261122_175416) | 30s por corrida ==
+
+##### A) Variando la tasa de entrada (8 workers) #####
+
+--- rate=500 workers=8 ---
+Mensajes de muestra: 57112 | a enviar: 15000 (500/s durante 30s) | workers: 8
+
+========== RESULTADO ==========
+Tasa objetivo:        500 msg/s | workers: 8
+Enviados:             15000
+Guardados:            15000
+Fallidos:             0
+Filas en Cassandra:   15000  -> SIN PÉRDIDA
+Tasa de envío real:   500 msg/s
+Rendimiento total:    500 msg/s (30.0 s para vaciar)
+Cola máxima:          74
+Latencia por evento:  p50=9.9 ms | p95=14.7 ms | p99=19.9 ms
+
+--- rate=1000 workers=8 ---
+Mensajes de muestra: 57112 | a enviar: 30000 (1000/s durante 30s) | workers: 8
+
+========== RESULTADO ==========
+Tasa objetivo:        1000 msg/s | workers: 8
+Enviados:             30000
+Guardados:            30000
+Fallidos:             0
+Filas en Cassandra:   30000  -> SIN PÉRDIDA
+Tasa de envío real:   882 msg/s
+Rendimiento total:    730 msg/s (41.1 s para vaciar)
+Cola máxima:          5000
+Latencia por evento:  p50=10.6 ms | p95=15.4 ms | p99=21.0 ms
+
+--- rate=2000 workers=8 ---
+Mensajes de muestra: 57112 | a enviar: 60000 (2000/s durante 30s) | workers: 8
+
+========== RESULTADO ==========
+Tasa objetivo:        2000 msg/s | workers: 8
+Enviados:             60000
+Guardados:            60000
+Fallidos:             0
+Filas en Cassandra:   60000  -> SIN PÉRDIDA
+Tasa de envío real:   748 msg/s
+Rendimiento total:    691 msg/s (86.8 s para vaciar)
+Cola máxima:          5000
+Latencia por evento:  p50=10.9 ms | p95=16.7 ms | p99=25.8 ms
+
+--- rate=4000 workers=8 ---
+Mensajes de muestra: 57112 | a enviar: 120000 (4000/s durante 30s) | workers: 8
+
+========== RESULTADO ==========
+Tasa objetivo:        4000 msg/s | workers: 8
+Enviados:             120000
+Guardados:            120000
+Fallidos:             0
+Filas en Cassandra:   120000  -> SIN PÉRDIDA
+Tasa de envío real:   683 msg/s
+Rendimiento total:    658 msg/s (182.4 s para vaciar)
+Cola máxima:          5000
+Latencia por evento:  p50=10.9 ms | p95=16.9 ms | p99=25.1 ms
+
+##### B) Variando los workers (2000 msg/s) #####
+
+--- rate=2000 workers=1 ---
+Mensajes de muestra: 57112 | a enviar: 60000 (2000/s durante 30s) | workers: 1
+Traceback (most recent call last):
+  File "/Users/lucasgarcia/Desktop/BDNR/Maritime-events-WebSocket/scripts/load_test.py", line 177, in <module>
+    asyncio.run(run(parser.parse_args()))
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/runners.py", line 44, in run
+    return loop.run_until_complete(main)
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/base_events.py", line 636, in run_until_complete
+    self.run_forever()
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/base_events.py", line 603, in run_forever
+    self._run_once()
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/base_events.py", line 1871, in _run_once
+    event_list = self._selector.select(timeout)
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/selectors.py", line 562, in select
+    kev_list = self._selector.control(None, max_ev, timeout)
+KeyboardInterrupt
+
+--- rate=2000 workers=4 ---
+Mensajes de muestra: 57112 | a enviar: 60000 (2000/s durante 30s) | workers: 4
+Traceback (most recent call last):
+  File "/Users/lucasgarcia/Desktop/BDNR/Maritime-events-WebSocket/scripts/load_test.py", line 177, in <module>
+    asyncio.run(run(parser.parse_args()))
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/runners.py", line 44, in run
+    return loop.run_until_complete(main)
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/base_events.py", line 636, in run_until_complete
+    self.run_forever()
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/base_events.py", line 603, in run_forever
+    self._run_once()
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/base_events.py", line 1871, in _run_once
+    event_list = self._selector.select(timeout)
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/selectors.py", line 562, in select
+    kev_list = self._selector.control(None, max_ev, timeout)
+KeyboardInterrupt
+
+--- rate=2000 workers=8 ---
+Traceback (most recent call last):
+  File "/Users/lucasgarcia/Desktop/BDNR/Maritime-events-WebSocket/scripts/load_test.py", line 177, in <module>
+    asyncio.run(run(parser.parse_args()))
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/runners.py", line 44, in run
+    return loop.run_until_complete(main)
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/base_events.py", line 636, in run_until_complete
+    self.run_forever()
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/base_events.py", line 603, in run_forever
+    self._run_once()
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/base_events.py", line 1909, in _run_once
+    handle._run()
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/events.py", line 80, in _run
+    self._context.run(self._callback, *self._args)
+  File "/Users/lucasgarcia/Desktop/BDNR/Maritime-events-WebSocket/scripts/load_test.py", line 99, in run
+    messages = load_messages()
+  File "/Users/lucasgarcia/Desktop/BDNR/Maritime-events-WebSocket/scripts/load_test.py", line 45, in load_messages
+    m = json.loads(line)
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/json/__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/json/decoder.py", line 337, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/json/decoder.py", line 353, in raw_decode
+    obj, end = self.scan_once(s, idx)
+KeyboardInterrupt
+
+--- rate=2000 workers=16 ---
+Traceback (most recent call last):
+  File "/Users/lucasgarcia/Desktop/BDNR/Maritime-events-WebSocket/scripts/load_test.py", line 177, in <module>
+    asyncio.run(run(parser.parse_args()))
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/runners.py", line 44, in run
+    return loop.run_until_complete(main)
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/base_events.py", line 636, in run_until_complete
+    self.run_forever()
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/base_events.py", line 603, in run_forever
+    self._run_once()
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/base_events.py", line 1909, in _run_once
+    handle._run()
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/asyncio/events.py", line 80, in _run
+    self._context.run(self._callback, *self._args)
+  File "/Users/lucasgarcia/Desktop/BDNR/Maritime-events-WebSocket/scripts/load_test.py", line 99, in run
+    messages = load_messages()
+  File "/Users/lucasgarcia/Desktop/BDNR/Maritime-events-WebSocket/scripts/load_test.py", line 45, in load_messages
+    m = json.loads(line)
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/json/__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/json/decoder.py", line 337, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+  File "/Users/lucasgarcia/.local/share/uv/python/cpython-3.10-macos-aarch64-none/lib/python3.10/json/decoder.py", line 353, in raw_decode
+    obj, end = self.scan_once(s, idx)
+KeyboardInterrupt
+
+Evidencia guardada en evidence/loadtest_20261122_175416.log

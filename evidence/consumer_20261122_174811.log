@@ -1,0 +1,34 @@
+/Users/lucasgarcia/Desktop/BDNR/Maritime-events-WebSocket/scripts/live_consumer.py:448: DeprecationWarning: Legacy execution parameters will be removed in 4.0. Consider using execution profiles.
+  cluster = Cluster(
+Conexión con Cassandra establecida.
+Conexión con AISStream perdida (TimeoutError: timed out during opening handshake). Reintentando en 1 s...
+Conexión con AISStream perdida (TimeoutError: timed out during opening handshake). Reintentando en 2 s...
+Conexión con AISStream perdida (TimeoutError: timed out during opening handshake). Reintentando en 4 s...
+Conectado a AISStream. Recibiendo mensajes...
+Recibidos=1 | Encolados=1 | Guardados=0 | Fallidos=0 | En cola=1
+Recibidos=402 | Encolados=402 | Guardados=401 | Fallidos=0 | En cola=1
+Recibidos=1095 | Encolados=1095 | Guardados=1094 | Fallidos=0 | En cola=1
+Recibidos=2059 | Encolados=2059 | Guardados=2057 | Fallidos=0 | En cola=1
+Recibidos=2735 | Encolados=2735 | Guardados=2732 | Fallidos=0 | En cola=1
+Recibidos=3400 | Encolados=3400 | Guardados=3399 | Fallidos=0 | En cola=1
+Recibidos=4038 | Encolados=4038 | Guardados=4037 | Fallidos=0 | En cola=1
+Recibidos=4745 | Encolados=4745 | Guardados=4742 | Fallidos=0 | En cola=1
+Recibidos=5396 | Encolados=5396 | Guardados=5395 | Fallidos=0 | En cola=1
+Recibidos=6081 | Encolados=6081 | Guardados=6076 | Fallidos=0 | En cola=1
+Recibidos=6700 | Encolados=6700 | Guardados=6699 | Fallidos=0 | En cola=1
+Recibidos=7336 | Encolados=7336 | Guardados=7335 | Fallidos=0 | En cola=1
+Recibidos=7992 | Encolados=7992 | Guardados=7991 | Fallidos=0 | En cola=1
+Recibidos=8654 | Encolados=8654 | Guardados=8653 | Fallidos=0 | En cola=1
+
+Recepción finalizada. Vaciando la cola...
+
+========== RESUMEN ==========
+Duración:       182.7 s
+Recibidos:      8872
+Encolados:      8872
+Guardados:      8872
+Fallidos:       0
+Control:        1
+Reconexiones:   3
+Derivados:      latest=5954 history=5954 static=2918 fallidos=0 omitidos=0
+Rendimiento:    48.6 escrituras/s

@@ -1,0 +1,62 @@
+== Prueba de resiliencia (20261122_174811) ==
+Duración del consumidor: 180s | nodo a tirar: ais-cassandra3
+
+== Eventos en raw_events ANTES ==
+11509
+
+== Estado inicial del clúster ==
+Datacenter: dc1
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving
+--  Address     Load      Tokens  Owns (effective)  Host ID                               Rack 
+UN  172.22.0.5  4.26 MiB  16      74.7%             7f721172-d874-4b2a-9dee-b256384e7a32  rack1
+UN  172.22.0.7  4.33 MiB  16      74.7%             e4be4432-b53f-43b5-b649-4da6e8888a84  rack2
+UN  172.22.0.6  1.88 MiB  16      73.2%             7df4c434-ba0a-4b66-ad6b-bbf809879f1b  rack4
+UN  172.22.0.4  4.31 MiB  16      77.4%             3598daf0-f689-4ca7-a080-9372c34ab444  rack3
+
+
+== [t=40s] Se detiene ais-cassandra3 ==
+Datacenter: dc1
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving
+--  Address     Load      Tokens  Owns (effective)  Host ID                               Rack 
+UN  172.22.0.5  4.26 MiB  16      74.7%             7f721172-d874-4b2a-9dee-b256384e7a32  rack1
+UN  172.22.0.7  4.33 MiB  16      74.7%             e4be4432-b53f-43b5-b649-4da6e8888a84  rack2
+UN  172.22.0.6  1.88 MiB  16      73.2%             7df4c434-ba0a-4b66-ad6b-bbf809879f1b  rack4
+DN  172.22.0.4  4.31 MiB  16      77.4%             3598daf0-f689-4ca7-a080-9372c34ab444  rack3
+
+
+== [t=85s] Se reinicia ais-cassandra3 ==
+Nodos UN: 4 | recuperación: 7 s
+Datacenter: dc1
+===============
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving
+--  Address     Load      Tokens  Owns (effective)  Host ID                               Rack 
+UN  172.22.0.5  4.26 MiB  16      74.7%             7f721172-d874-4b2a-9dee-b256384e7a32  rack1
+UN  172.22.0.7  4.33 MiB  16      74.7%             e4be4432-b53f-43b5-b649-4da6e8888a84  rack2
+UN  172.22.0.6  1.88 MiB  16      73.2%             7df4c434-ba0a-4b66-ad6b-bbf809879f1b  rack4
+UN  172.22.0.4  4.31 MiB  16      77.4%             3598daf0-f689-4ca7-a080-9372c34ab444  rack3
+
+
+== Resumen del consumidor ==
+========== RESUMEN ==========
+Duración:       182.7 s
+Recibidos:      8872
+Encolados:      8872
+Guardados:      8872
+Fallidos:       0
+Control:        1
+Reconexiones:   3
+Derivados:      latest=5954 history=5954 static=2918 fallidos=0 omitidos=0
+Rendimiento:    48.6 escrituras/s
+Errores definitivos en log: 0
+
+== Eventos en raw_events DESPUÉS ==
+20381
+Nuevos en raw_events: 8872 | Recibidos por el consumidor: 8872
+RESULTADO: SIN PÉRDIDA
+
+Evidencia guardada en evidence/resilience_20261122_174811.log

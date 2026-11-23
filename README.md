@@ -389,7 +389,8 @@ Antes del primer comando, en `.env` hay que poner la llave `AISSTREAM_API_KEY`. 
 | `infra/cassandra/` | `docker-compose.yml`, `schema.cql`, `setup_security.sh`, `apply_schema.sh` |
 | `infra/spark/` | `docker-compose.yml` del clúster Spark |
 | `spark/` | `submit.sh` y los jobs en `spark/jobs/` |
-| `scripts/` | `capture.py` (captura del stream) y `load_sample.py` (carga de prueba) |
+| `scripts/` | `capture.py` (captura del stream), `load_sample.py` (carga de prueba), `live_consumer.py` (consumidor en tiempo real), `verify_ingest.py` (verificación independiente), `load_test.py` y `run_benchmark.sh` (pruebas de carga) y `resilience_test.sh` (prueba de resiliencia) |
+| `evidence/` | Registros de las pruebas de carga y de resiliencia |
 | `samples/` | Mensajes reales de ejemplo |
 
 ## 6. Consumidor en tiempo real y persistencia desacoplada
@@ -600,23 +601,115 @@ Persistence\ Rate =
 
 Por lo tanto, la prueba funcional terminó sin pérdidas reportadas por el consumidor.
 
-### 6.8 Conclusiones de la etapa
+### 6.8 Estado operativo: consultas puntuales de baja latencia
 
-Se implementó y validó un consumidor de eventos AIS en tiempo real con persistencia desacoplada en Cassandra.
+`raw_events` guarda el evento tal como llegó, pero está particionada por día, hora y shard: sirve para auditoría y para reprocesar, no para responder "¿dónde está el barco X ahora?". Por eso, además del evento crudo, el consumidor escribe cada mensaje en las tablas de estado operativo de la Etapa 2 (sección 5.4):
 
-La utilización de una cola asíncrona y workers concurrentes permite separar la recepción de mensajes de las operaciones de escritura en la base de datos.
+| Mensaje | Tablas donde se escribe |
+|---|---|
+| `PositionReport` | `raw_events`, `vessel_latest`, `position_by_vessel_day` |
+| `ShipStaticData` | `raw_events`, `vessel_static` |
 
-La prueba funcional demostró que el sistema pudo recibir y almacenar 3,454 mensajes, sin escrituras fallidas y con una tasa de persistencia reportada del 100 %.
+Las escrituras de un mismo evento se envían en paralelo y todas usan `LOCAL_QUORUM`. `vessel_latest` se escribe con `USING TIMESTAMP` igual a la hora del evento, de modo que un mensaje que llega desordenado no pisa a uno más reciente. Si a un mensaje le falta algún campo, el evento crudo se guarda igual y la fila derivada se contabiliza como `omitidos`.
 
-Con estos resultados se considera completada la implementación funcional de la Etapa 3.
+Los mensajes de control (por ejemplo `SubscriptionConfirmation`) no son eventos: se cuentan en `Control` y no se guardan.
 
-Las pruebas de estrés, la comparación de rendimiento con diferentes cantidades de workers y las pruebas de resiliencia ante fallos de nodos quedan como actividades complementarias de evaluación y mejora.
+### 6.9 Verificación independiente de lo persistido
+
+El contador `Guardados` lo calcula el propio consumidor, así que no basta como evidencia. `scripts/verify_ingest.py` lee Cassandra con el rol de solo lectura `ais_analyst`, recorre las particiones de `raw_events` y compara:
+
+1. El total de eventos contra los que reportó el consumidor.
+2. El estado en `vessel_latest` contra el último evento crudo de una muestra de 300 barcos.
+
+```bash
+uv run python scripts/verify_ingest.py --hours 2 --expected 10663
+```
+
+| Prueba | Esperado | En Cassandra | Resultado |
+|---|---:|---:|---|
+| Acumulado tras dos corridas del consumidor (3,369 + 7,294) | 10,663 | 10,663 (7,175 `PositionReport`, 3,487 `ShipStaticData`, 1 `SubscriptionConfirmation`) | Coincide |
+| `vessel_latest` contra `raw_events` (300 barcos) | 300 | 300 coinciden, 0 ausentes, 0 con hora distinta | Coincide |
+
+El `SubscriptionConfirmation` de ese conteo es de la versión anterior del consumidor, que lo guardaba como evento; ya se descarta como mensaje de control.
+
+### 6.10 Pruebas de carga
+
+El stream real entrega unos 50 a 90 mensajes por segundo, un volumen que no exige nada a la base. Para medir el margen, `scripts/load_test.py` reproduce los mensajes reales de `data/sample.jsonl` (57,112) a una tasa objetivo, con el mismo pipeline (cola acotada, workers y `LOCAL_QUORUM`). El evento crudo va a `ais.raw_events_loadtest` para no mezclar datos sintéticos con los reales; las tablas de estado operativo se escriben igual, y como las llaves se repiten con las de la muestra, esas escrituras son idempotentes. Al final se cuentan las filas con una lectura independiente.
+
+```bash
+uv run python scripts/load_test.py --rate 1000 --workers 8 --seconds 30
+```
+
+Cada evento incluye entre 2 y 3 escrituras (crudo y estado operativo). La latencia es el tiempo total de escritura de un evento.
+
+**A) Variando la tasa de entrada (8 workers, 30 s por corrida)**
+
+| Tasa objetivo | Enviados | Fallidos | Filas en Cassandra | Rendimiento | Latencia p50 / p95 / p99 |
+|---:|---:|---:|---:|---:|---|
+| 500/s | 15,000 | 0 | 15,000 | 500/s | 9.9 / 14.7 / 19.9 ms |
+| 1,000/s | 30,000 | 0 | 30,000 | 730/s | 10.6 / 15.4 / 21.0 ms |
+| 2,000/s | 60,000 | 0 | 60,000 | 691/s | 10.9 / 16.7 / 25.8 ms |
+| 4,000/s | 120,000 | 0 | 120,000 | 658/s | 10.9 / 16.9 / 25.1 ms |
+
+**B) Variando los workers (1,000 mensajes por segundo, 10 s por corrida)**
+
+| Workers | Enviados | Fallidos | Filas en Cassandra | Rendimiento | Tiempo en vaciar | Cola máxima | Latencia p99 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 10,000 | 0 | 10,000 | 92/s | 108.7 s | 5,000 | 18.1 ms |
+| 4 | 10,000 | 0 | 10,000 | 336/s | 29.8 s | 5,000 | 21.3 ms |
+| 8 | 10,000 | 0 | 10,000 | 740/s | 13.5 s | 2,689 | 18.5 ms |
+| 16 | 10,000 | 0 | 10,000 | 988/s | 10.1 s | 355 | 30.2 ms |
+
+**Interpretación:**
+
+- **Sin pérdida en ninguna corrida.** Se enviaron 225,000 mensajes en la parte A y 40,000 en la B; todos están en Cassandra.
+- **El rendimiento escala con los workers**, a unos 85 a 90 mensajes por segundo por worker hasta 8 workers (con 16 baja a unos 62 por worker): cada worker espera la confirmación de `LOCAL_QUORUM` (unos 10 ms) antes de tomar el siguiente evento. Con 8 workers el techo medido es de unos 700 mensajes por segundo y con 16 se sostienen los 1,000.
+- **Margen sobre el stream real.** Con los 4 workers por defecto el consumidor absorbe 336 mensajes por segundo, unas 3.6 veces el máximo observado del stream (93 por segundo). Con un solo worker (92 por segundo) el margen es casi nulo.
+- **Contrapresión sin pérdida.** Cuando la entrada supera la capacidad, la cola acotada (5,000) se llena y el productor espera en lugar de descartar. Por eso la tasa de envío real baja (por ejemplo 683 por segundo contra 4,000 pedidos) sin perder mensajes.
+- **La latencia por evento es estable** (p99 entre 18 y 30 ms) porque la cola absorbe la saturación y la base no se degrada.
+
+**Límites de la prueba:** se hizo en una laptop, con los 4 nodos de Cassandra y el cliente compartiendo CPU y memoria. Es una medición de capacidad del pipeline completo (cliente Python más clúster), no el techo de Cassandra.
+
+La evidencia está en `evidence/loadtest_*.log`.
+
+### 6.11 Resiliencia ante la caída de un nodo
+
+`scripts/resilience_test.sh` ejecuta el consumidor durante 180 s contra el stream real, detiene un nodo de Cassandra a los 40 s, lo reinicia a los 85 s y compara cuántos eventos recibió el consumidor contra cuántos quedaron en `raw_events`.
+
+```bash
+bash scripts/resilience_test.sh
+```
+
+| Momento | Estado del clúster (`nodetool status`) |
+|---|---|
+| Inicio | 4 nodos `UN` |
+| t = 40 s: se detiene `ais-cassandra3` | 3 nodos `UN`, 1 `DN` |
+| t = 85 s: se reinicia el nodo | 4 nodos `UN` en 7 s |
+
+| Métrica | Resultado |
+|---|---:|
+| Eventos recibidos por el consumidor | 8,872 |
+| Eventos nuevos en `raw_events` (lectura independiente) | 8,872 |
+| Escrituras fallidas | 0 |
+| Errores definitivos en el log | 0 |
+| Reconexiones al WebSocket | 3 |
+| Resultado | Sin pérdida |
+
+**Por qué no se pierde nada:** el keyspace usa factor de replicación 3 y el consumidor escribe con `LOCAL_QUORUM`, que necesita 2 de las 3 réplicas. Con un nodo caído, siempre quedan al menos 2 réplicas vivas de cada dato, así que las escrituras siguen confirmándose sin intervención. Al volver, el nodo se reincorpora solo al clúster (Cassandra le reenvía lo que se perdió mediante *hinted handoff*).
+
+**Reconexión al WebSocket:** en esta corrida AISStream tardó en responder al abrir la conexión y el handshake expiró tres veces. El consumidor lo reintentó con espera creciente (1, 2 y 4 s) y continuó sin intervención. Esta caída del origen se detectó gracias a la prueba y se corrigió en `live_consumer.py` (un fallo de conexión ahora se reintenta, y no detiene el proceso).
+
+**Límite de la prueba:** se tumbó un solo nodo. Con este factor de replicación y `LOCAL_QUORUM`, la caída simultánea de dos nodos que compartan réplicas sí bloquearía las escrituras de esas particiones; no se probó.
+
+### 6.12 Conclusiones de la etapa
+
+Se implementó y validó el consumidor de eventos AIS en tiempo real con persistencia desacoplada en Cassandra:
+
+- **Estado de verdad operativa:** el consumidor mantiene `vessel_latest`, `position_by_vessel_day` y `vessel_static` además del evento crudo, y la lectura independiente confirma que el estado actual coincide con el último evento recibido (300 de 300 barcos).
+- **Garantía de caudal:** 265,000 mensajes en las pruebas de carga, hasta 4,000 por segundo pedidos, sin perder ninguno. La capacidad escala con los workers y con los 4 por defecto hay un margen de 3.6 veces sobre el stream real.
+- **Resiliencia:** con un nodo caído durante la ingesta, 8,872 de 8,872 eventos persistieron, el nodo se reincorporó en 7 s y el consumidor se recuperó solo de las caídas del WebSocket.
 
 ## Pendiente para las siguientes etapas
 
-- Verificación independiente de los registros persistidos mediante consultas de lectura en Cassandra.
-- Benchmark de rendimiento con diferentes cantidades de workers y tasas de entrada.
-- Evaluación de latencia y comportamiento de la cola bajo cargas elevadas.
-- Pruebas de resiliencia ante la caída de nodos de Cassandra.
 - Jobs de limpieza, enriquecimiento con datasets estáticos y transformación a Silver y Gold (Etapa 4).
 - Consultas analíticas y análisis de trazabilidad del dato (Etapa 5).
