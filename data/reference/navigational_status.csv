@@ -1,0 +1,14 @@
+status_code,status_label
+0,Navegando a motor
+1,Fondeado
+2,Sin gobierno
+3,Maniobra restringida
+4,Limitado por calado
+5,Amarrado a muelle
+6,Varado
+7,Pescando
+8,Navegando a vela
+11,Remolcando a popa
+12,Empujando o remolcando al costado
+14,Baliza AIS-SART activa
+15,No definido

@@ -9,6 +9,7 @@ x-spark: &spark
     CASSANDRA_ANALYST_PASSWORD: ${CASSANDRA_ANALYST_PASSWORD}
   volumes:
     - ../../data/lake:/lake
+    - ../../data/reference:/reference:ro
     - ../../spark/jobs:/opt/jobs:ro
 
 services:

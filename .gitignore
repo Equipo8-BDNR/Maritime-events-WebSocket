@@ -1,15 +1,48 @@
-# secretos
+# Secretos y variables locales
 .env
-# python
+.env.*
+!.env.example
+
+# Python y entornos virtuales
 .venv/
+venv/
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .ipynb_checkpoints/
-# macOS
-.DS_Store
-# datos y volúmenes locales
-data/
-mount/
+
+# Spark, Delta Lake y cachés locales
 spark-warehouse/
 metastore_db/
 derby.log
+.ivy2/
+
+# Datos y volúmenes de Docker
+data/*
+!data/reference/
+!data/.gitkeep
+mount/
+
+# macOS y Linux
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+
+# Editores / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Frontend / Dashboard (Etapa 5)
+node_modules/
+dist/
+build/
+.next/
+.streamlit/secrets.toml

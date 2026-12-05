@@ -1,0 +1,25 @@
+type_code,cargo_category,ship_subtype
+30,Pesca,Buque pesquero
+31,Servicio y Remolque,Remolcador
+32,Servicio y Remolque,Remolcador grande
+35,Militar y Oficial,Operaciones militares
+36,Recreo y Vela,Velero
+37,Recreo y Vela,Embarcación de recreo
+50,Servicio y Remolque,Embarcación de práctico (Piloto)
+51,Búsqueda y Rescate,Buque SAR
+52,Servicio y Remolque,Remolcador portuario
+60,Pasajeros,Buque de pasajeros
+61,Pasajeros,Pasajeros (carga peligrosa A)
+69,Pasajeros,Buque de pasajeros (otros)
+70,Carga,Buque de carga general
+71,Carga,Carga (mercancía peligrosa A)
+72,Carga,Carga (mercancía peligrosa B)
+73,Carga,Carga (mercancía peligrosa C)
+74,Carga,Carga (mercancía peligrosa D)
+79,Carga,Portacontenedores / Carga especial
+80,Tanquero,Buque tanque (petrolero/químico)
+81,Tanquero,Tanquero (mercancía peligrosa A)
+82,Tanquero,Tanquero (mercancía peligrosa B)
+83,Tanquero,Tanquero (mercancía peligrosa C)
+84,Tanquero,Tanquero (mercancía peligrosa D)
+89,Tanquero,Buque tanque (otros)

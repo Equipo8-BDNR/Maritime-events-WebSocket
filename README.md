@@ -709,7 +709,122 @@ Se implementó y validó el consumidor de eventos AIS en tiempo real con persist
 - **Garantía de caudal:** 265,000 mensajes en las pruebas de carga, hasta 4,000 por segundo pedidos, sin perder ninguno. La capacidad escala con los workers y con los 4 por defecto hay un margen de 3.6 veces sobre el stream real.
 - **Resiliencia:** con un nodo caído durante la ingesta, 8,872 de 8,872 eventos persistieron, el nodo se reincorporó en 7 s y el consumidor se recuperó solo de las caídas del WebSocket.
 
+## 7. Capa analítica y arquitectura Medallion (Spark + Delta Lake)
+
+### 7.1 Objetivo
+
+Implementar el pipeline de procesamiento batch en Apache Spark 3.5.7 con almacenamiento transaccional en Delta Lake 3.2.0, estructurado bajo una arquitectura **Medallion** de tres capas (**Bronze**, **Silver** y **Gold**).
+
+El propósito es extraer los datos persistidos en Cassandra mediante el rol de solo lectura `ais_analyst`, depurar anomalías de los transpondedores AIS, enriquecer los eventos con catálogos marítimos de referencia y generar tablas analíticas agregadas listas para su consumo en la Etapa 5.
+
+### 7.2 Flujo del pipeline Medallion
+
+```text
+Cassandra 4.1 (ais_analyst)               Catálogos CSV (/reference)
+  ├── position_by_vessel_day                 ├── mid_countries.csv
+  └── vessel_static                          ├── ship_types.csv
+         │                                   ├── navigational_status.csv
+         ▼                                   ├── ports_unlocode.csv
+  [01_bronze_ingest.py]                      └── maritime_zones.csv
+         │                                              │
+         ▼                                              │
+   Capa BRONZE (/lake/bronze/)                          │
+   (Réplica cruda en Delta Lake)                        │
+         │                                              │
+         ▼                                              │
+  [02_silver_transform.py]                              │
+         │                                              │
+         ▼                                              │
+   Capa SILVER (/lake/silver/)                          │
+   (Limpieza, deduplicación y normalización)            │
+         │                                              │
+         └──────────────────────┬───────────────────────┘
+                                │
+                                ▼
+                     [03_gold_analytics.py]
+                                │
+                                ▼
+                   Capa GOLD (/lake/gold/)
+                     ├── enriched_events
+                     ├── routes_and_destinations
+                     └── cargo_traffic_summary
+```
+
+### 7.3 Descripción de las capas y jobs
+
+#### Capa Bronze (`spark/jobs/01_bronze_ingest.py`)
+
+Ingesta las tablas operativas `ais.position_by_vessel_day` y `ais.vessel_static` desde Cassandra y las persiste sin alteraciones de negocio en formato Delta Lake (`/lake/bronze/`), añadiendo únicamente la marca de tiempo de auditoría `bronze_ingested_at`.
+
+#### Capa Silver (`spark/jobs/02_silver_transform.py`)
+
+Aplica reglas de calidad de datos, deduplicación y estandarización sobre los datos crudos, escribiendo en `/lake/silver/positions` (particionado por `event_date`) y `/lake/silver/vessel_static`:
+
+| **Tabla Silver** | **Reglas de limpieza y transformación aplicadas** |
+|---|---|
+| `positions` | Filtrado de MMSI válidos (9 dígitos: `100000000`–`999999999`), deduplicación por `(mmsi, event_time, event_nanos)`, reemplazo de valores centinela AIS por `NULL` (`sog >= 102.3`, `cog >= 360.0`, `true_heading >= 360`, `rate_of_turn == -128`), validación de coordenadas (`lat` en `[-90, 90]`, `lon` en `[-180, 180]`) y extracción de `event_date` y `event_hour`. |
+| `vessel_static` | Filtrado de MMSI válidos, selección del último registro por embarcación (`updated_at DESC`), limpieza de cadenas vacías en `name` y `call_sign`, validación de `imo_number > 0`, cálculo de eslora (`dim_a + dim_b`) y manga (`dim_c + dim_d`), validación de calado (`max_draught` en `(0, 30]`), normalización de texto en `destination` y validación de fecha/hora de ETA. |
+
+#### Capa Gold (`spark/jobs/03_gold_analytics.py`)
+
+Cruza las tablas Silver con los 5 catálogos estáticos montados en `/reference` (`mid_countries.csv`, `ship_types.csv`, `navigational_status.csv`, `ports_unlocode.csv` y `maritime_zones.csv`) para construir tres productos analíticos en `/lake/gold/`:
+
+| **Tabla Gold** | **Granularidad** | **Contenido principal** |
+|---|---|---|
+| `enriched_events` | Evento de posición | Posiciones limpias enriquecidas con país de bandera (derivado de los primeros 3 dígitos del MMSI / código MID), categoría y descripción del tipo de buque, estado de navegación legible, puerto de destino homologado (UN/LOCODE y país) y zona marítima geográfica. |
+| `routes_and_destinations` | `(maritime_zone, normalized_destination, cargo_category)` | Conteo de embarcaciones únicas, reportes de posición, velocidad promedio (`sog`), calado promedio y eslora promedio por ruta y puerto de destino. |
+| `cargo_traffic_summary` | `(cargo_category, flag_country, maritime_zone, event_date, event_hour)` | Métricas horarias de tráfico marítimo: embarcaciones activas, total de reportes, velocidad promedio y máxima, y calado promedio por tipo de carga y región. |
+
+### 7.4 Resultados de ejecución
+
+Con el conjunto de datos de muestra cargado en Cassandra (3,019 reportes de posición y 943 registros estáticos), la ejecución completa del orquestador `spark/run_etapa4.sh` produjo los siguientes resultados:
+
+| **Capa** | **Tabla Delta** | **Registros generados** | **Observaciones** |
+|---|---|---:|---|
+| **Bronze** | `position_by_vessel_day` | 3,019 | Ingesta íntegra desde Cassandra. |
+| **Bronze** | `vessel_static` | 943 | Ingesta íntegra desde Cassandra. |
+| **Silver** | `positions` | 3,018 | 1 registro descartado por coordenadas/centinela inválido. |
+| **Silver** | `vessel_static` | 943 | Embarcaciones únicas deduplicadas y normalizadas. |
+| **Gold** | `enriched_events` | 3,018 | Eventos cruzados con los 5 catálogos de referencia. |
+| **Gold** | `routes_and_destinations` | 152 | Rutas y puertos normalizados (ej. `DEHAM`, `NLRTM`). |
+| **Gold** | `cargo_traffic_summary` | 90 | Agregaciones horarias por zona marítima y tipo de carga. |
+
+> **Nota:** Los eventos cuya embarcación aún no había transmitido un mensaje estático Tipo 5 dentro de la ventana de captura se clasifican como `Sin datos estáticos`, preservando la integridad del conteo de tráfico.
+
+### 7.5 Ejecución del pipeline y consideraciones multiplataforma (macOS / Linux)
+
+#### Consideraciones para entornos macOS (Apple Silicon / Intel)
+
+- **Arquitectura multiplataforma:** La imagen oficial `apache/spark:3.5.7-scala2.12-java17-python3-ubuntu` soporta de forma nativa tanto `linux/amd64` como `linux/arm64` (Apple Silicon M1–M4), por lo que no requiere emulación ni ajustes en el `docker-compose.yml`.
+- **Asignación de memoria en Docker Desktop:** Dado que coexisten 4 contenedores de Cassandra y 2 de Spark, se recomienda asignar al menos **6 GB a 8 GB de RAM** en *Docker Desktop → Settings → Resources → Memory* para evitar terminaciones por falta de memoria (*OOM*).
+- **Permisos de volúmenes locales (VirtioFS / Linux):** El contenedor de Spark ejecuta internamente bajo el usuario `spark` (UID `185`). Si Docker crea automáticamente el directorio `data/lake` al montar el volumen, lo hará con permisos restringidos que provocan errores `Mkdirs failed`. Es necesario crear la estructura previamente con permisos abiertos.
+
+#### Comandos de ejecución
+
+```bash
+# 1. Preparar directorios locales del Lakehouse con permisos de escritura
+mkdir -p data/lake/bronze data/lake/silver data/lake/gold
+chmod -R 777 data/lake
+
+# 2. Levantar el clúster de Apache Spark (Master + Worker)
+docker compose --env-file .env -f infra/spark/docker-compose.yml up -d
+
+# 3. Ejecutar el pipeline completo (Bronze -> Silver -> Gold)
+chmod +x spark/submit.sh spark/run_etapa4.sh
+bash spark/run_etapa4.sh
+```
+
+### 7.6 Control de versiones y compatibilidad con la Etapa 5
+
+- **Exclusión de artefactos pesados:** El directorio `data/lake/` (archivos `.parquet` y registros `_delta_log/`) está excluido en `.gitignore`. En el repositorio se versionan únicamente los jobs (`spark/jobs/`), los scripts de ejecución (`spark/*.sh`), la definición del clúster (`infra/spark/docker-compose.yml`) y los catálogos maestros (`data/reference/`), permitiendo reproducir el lakehouse desde cero en cualquier equipo.
+- **Consumo en la Etapa 5:** Las tablas generadas en `data/lake/gold/` funcionan como capa de servicio (*serving layer*) desacoplada de Spark: pueden consultarse directamente desde Python mediante las librerías `deltalake` o `duckdb` para alimentar dashboards interactivos o APIs REST sin necesidad de mantener el clúster Spark activo durante la visualización.
+
+### 7.7 Conclusiones de la etapa
+
+- **Arquitectura Medallion operativa:** Se consolidó el flujo completo desde la base operativa en Cassandra hasta tablas analíticas en Delta Lake con garantías ACID.
+- **Calidad y enriquecimiento semántico:** La capa Silver aisló los valores centinela propios del protocolo AIS, mientras que la capa Gold transformó códigos numéricos y texto libre en dimensiones analíticas legibles (países, puertos UN/LOCODE, tipos de carga y zonas marítimas).
+- **Portabilidad entre sistemas:** La configuración de volúmenes, caché de dependencias Ivy (`/tmp/ivy`) y permisos locales permite ejecutar el pipeline de forma idéntica en Linux y macOS.
+
 ## Pendiente para las siguientes etapas
 
-- Jobs de limpieza, enriquecimiento con datasets estáticos y transformación a Silver y Gold (Etapa 4).
-- Consultas analíticas y análisis de trazabilidad del dato (Etapa 5).
+- Consultas analíticas, interfaz de consumo de datos y análisis de trazabilidad del dato (Etapa 5).

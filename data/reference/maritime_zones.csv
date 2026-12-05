@@ -1,0 +1,9 @@
+zone_id,zone_name,min_lat,max_lat,min_lon,max_lon
+NORTH_SEA,Mar del Norte y Canal de la Mancha,48.5,61.0,-5.0,9.5
+MEDITERRANEAN,Mar Mediterráneo y Estrecho de Gibraltar,30.0,45.8,-6.0,36.2
+MALACCA_STRAIT,Estrecho de Malaca y Singapur,-2.0,7.5,95.0,106.0
+EAST_CHINA_SEA,Mar de China Oriental y Mar Amarillo,22.0,41.0,117.0,132.0
+GULF_OF_MEXICO,Golfo de México y Caribe Norte,18.0,30.5,-98.0,-80.0
+PANAMA_APPROACH,Aproximación Canal de Panamá,4.0,12.5,-84.0,-76.0
+US_WEST_COAST,Costa Oeste EE.UU. (California),31.5,42.0,-126.0,-116.5
+PERSIAN_GULF,Golfo Pérsico y Estrecho de Ormuz,23.5,30.5,47.5,57.5
