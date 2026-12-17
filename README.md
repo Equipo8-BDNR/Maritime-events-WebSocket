@@ -825,6 +825,126 @@ bash spark/run_etapa4.sh
 - **Calidad y enriquecimiento semántico:** La capa Silver aisló los valores centinela propios del protocolo AIS, mientras que la capa Gold transformó códigos numéricos y texto libre en dimensiones analíticas legibles (países, puertos UN/LOCODE, tipos de carga y zonas marítimas).
 - **Portabilidad entre sistemas:** La configuración de volúmenes, caché de dependencias Ivy (`/tmp/ivy`) y permisos locales permite ejecutar el pipeline de forma idéntica en Linux y macOS.
 
-## Pendiente para las siguientes etapas
+## 8. Consultas analíticas sobre la capa Gold (Etapa 5 — Parte 1)
 
-- Consultas analíticas, interfaz de consumo de datos y análisis de trazabilidad del dato (Etapa 5).
+### 8.1 Objetivo
+
+Validar el consumo analítico de la capa Gold (`data/lake/gold/`) de forma desacoplada —sin necesidad de mantener el clúster de Spark ni Cassandra encendidos— respondiendo con datos reales las **7 preguntas clave** definidas para el proyecto.
+
+Para ello se implementó el script `scripts/analytics_queries.py` utilizando **DuckDB** (`delta_scan`), lo que permite consultar las tablas Delta Lake locales directamente en milisegundos y de forma idéntica en **Linux** y **macOS**.
+
+### 8.2 Preguntas clave y ejecución
+
+El script responde las siguientes 7 preguntas sobre `enriched_events`, `routes_and_destinations` y `cargo_traffic_summary`:
+
+1. ¿Cuáles son los principales puertos de destino (homologados con su código UN/LOCODE y país) y hacia qué regiones se dirigen las embarcaciones?
+2. ¿Qué características físicas (eslora y calado promedio) y qué velocidad promedio (`sog`) tienen los buques que operan en cada ruta y zona marítima?
+3. ¿Cómo se distribuye el tráfico marítimo por categoría de embarcación/carga?
+4. ¿Qué países de bandera (derivados del prefijo MID del MMSI) y qué zonas marítimas concentran mayor cantidad de embarcaciones activas y reportes por hora?
+5. ¿Cuáles son las velocidades promedio y máximas por región y tipo de buque?
+6. ¿Dónde se encuentra cada barco, qué estado de navegación reporta en lenguaje legible y cómo se cruzan sus datos dinámicos con su información estática y los 5 catálogos de referencia?
+7. ¿Qué proporción de datos logra enriquecerse completamente frente a los eventos que aún no tienen mensaje estático Tipo 5 (`Sin datos estáticos`)?
+
+**Ejecución:**
+
+```bash
+uv run python scripts/analytics_queries.py
+```
+
+### 8.3 Resultados obtenidos
+
+#### 1. Principales puertos de destino homologados (UN/LOCODE)
+
+| Destino normalizado | UN/LOCODE | País | Zona marítima | Barcos únicos | Reportes |
+| --- | --- | --- | --- | ---: | ---: |
+| Port of Hamburg | DEHAM | Germany | Océano Abierto / Otras Zonas | 7 | 7 |
+| Port of Rotterdam | NLRTM | Netherlands | Mar del Norte y Canal de la Mancha | 5 | 5 |
+| Port of Antwerp-Bruges | BEANR | Belgium | Mar del Norte y Canal de la Mancha | 11 | 2 |
+
+#### 2. Características físicas y velocidad promedio por zona y categoría
+
+| Zona marítima | Categoría | Eslora prom. (m) | Calado prom. (m) | Vel. prom. (nudos) | Barcos únicos |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Mar del Norte y Canal de la Mancha | No especificado | 79.09 | 3.54 | 0.73 | 23 |
+| Mar del Norte y Canal de la Mancha | Carga | 98.76 | 3.59 | 1.22 | 17 |
+| Océano Abierto / Otras Zonas | Servicio y Remolque | 20.92 | 3.72 | 1.40 | 14 |
+| Océano Abierto / Otras Zonas | Carga | 132.08 | 5.81 | 1.40 | 13 |
+| Mar del Norte y Canal de la Mancha | Servicio y Remolque | 29.65 | 5.21 | 0.00 | 11 |
+| Mar Mediterráneo y Estrecho de Gibraltar | Recreo y Vela | 55.94 | 3.58 | 0.00 | 10 |
+| Mar del Norte y Canal de la Mancha | Tanquero | 89.11 | 3.96 | 4.49 | 10 |
+| Mar Mediterráneo y Estrecho de Gibraltar | Carga | 227.40 | 8.38 | 3.50 | 5 |
+| Mar Mediterráneo y Estrecho de Gibraltar | Pasajeros | 225.00 | 6.73 | 7.05 | 4 |
+
+**Observación:** Las embarcaciones de Carga y Pasajeros en el Mar Mediterráneo registran las mayores dimensiones promedio del lote analizado: 227.40 m y 225.00 m de eslora, respectivamente.
+
+#### 3. Distribución del tráfico por categoría de carga
+
+| Categoría | Barcos únicos | Total reportes | % de reportes |
+| --- | ---: | ---: | ---: |
+| Sin datos estáticos | 2,661 | 2,816 | 93.31% |
+| No especificado | 43 | 44 | 1.46% |
+| Carga | 39 | 41 | 1.36% |
+| Servicio y Remolque | 35 | 39 | 1.29% |
+| Pasajeros | 27 | 30 | 0.99% |
+| Tanquero | 14 | 16 | 0.53% |
+| Recreo y Vela | 15 | 16 | 0.53% |
+| Pesca | 14 | 14 | 0.46% |
+| Militar y Oficial | 2 | 2 | 0.07% |
+
+#### 4. Zonas marítimas y banderas con mayor tráfico
+
+| País de bandera (MID) | Zona marítima | Barcos únicos | Total reportes |
+| --- | --- | ---: | ---: |
+| Desconocido | Mar del Norte y Canal de la Mancha | 1,143 | 1,212 |
+| Desconocido | Océano Abierto / Otras Zonas | 1,033 | 1,097 |
+| Desconocido | Mar Mediterráneo y Estrecho de Gibraltar | 272 | 283 |
+| Desconocido | Golfo de México y Caribe Norte | 129 | 137 |
+| Netherlands | Mar del Norte y Canal de la Mancha | 44 | 47 |
+| Desconocido | Estrecho de Malaca y Singapur | 41 | 42 |
+| Desconocido | Costa Oeste EE.UU. (California) | 36 | 38 |
+| United States | Océano Abierto / Otras Zonas | 13 | 14 |
+
+#### 5. Velocidades promedio y máximas destacadas
+
+| Zona marítima | Categoría | Vel. promedio (nudos) | Vel. máxima (nudos) |
+| --- | --- | ---: | ---: |
+| Océano Abierto / Otras Zonas | Sin datos estáticos | 2.79 | 28.7 |
+| Mar del Norte y Canal de la Mancha | Sin datos estáticos | 2.06 | 28.3 |
+| Mar Mediterráneo y Estrecho de Gibraltar | Pasajeros | 9.40 | 22.9 |
+| Océano Abierto / Otras Zonas | Pasajeros | 4.76 | 18.6 |
+| Costa Oeste EE.UU. (California) | Pasajeros | 17.60 | 17.6 |
+| Mar del Norte y Canal de la Mancha | Tanquero | 5.26 | 14.4 |
+| Océano Abierto / Otras Zonas | Pesca | 5.49 | 12.7 |
+
+#### 6. Muestra de eventos enriquecidos (`enriched_events`)
+
+| MMSI | Embarcación | Bandera | Categoría | Estado de navegación | Zona marítima | SOG (nudos) | Destino |
+| --- | --- | --- | --- | --- | --- | ---: | --- |
+| 245885000 | OL-2 DE VOLHARDING | Otro / No catalogado | Pesca | Pescando | Mar del Norte y Canal de la Mancha | 2.7 | LAUWERSOOG |
+| 255915811 | POLSTEAM INSKO | Otro / No catalogado | Carga | Fondeado | Océano Abierto / Otras Zonas | 0.0 | CA MTR |
+| 367483830 | LYNNE MORAN | United States | No especificado | Navegando a motor | Océano Abierto / Otras Zonas | 8.7 | BALTIMORE MD |
+| 211211490 | GERMAN WARSHIP | Germany | Militar y Oficial | Navegando a motor | Océano Abierto / Otras Zonas | 0.0 | Sin destino |
+| 219024194 | NH SERVER | Denmark | Servicio y Remolque | Maniobra restringida | Océano Abierto / Otras Zonas | 7.2 | FOKVI |
+
+#### 7. Cobertura de enriquecimiento estático
+
+| Estado de cobertura | Eventos | Porcentaje |
+| --- | ---: | ---: |
+| Sin datos estáticos (solo Posición) | 2,816 | 93.31% |
+| Enriquecido completo (Posición + Estático) | 202 | 6.69% |
+
+**Observación:** La proporción de eventos `Sin datos estáticos` responde a la naturaleza del protocolo AIS: los mensajes de posición (Tipos 1/2/3) se emiten cada pocos segundos, mientras que los datos estáticos (Tipo 5) se transmiten cada 6 minutos.
+
+### 8.4 Trazabilidad del dato (Data Lineage)
+
+| Etapa / Capa | Almacenamiento | Volumen de muestra | Transformación aplicada |
+| --- | --- | --- | --- |
+| Ingesta | Cassandra (`position_by_vessel_day` / `vessel_static`) | 3,019 pos. / 943 est. | Escritura en vivo con `LOCAL_QUORUM`. |
+| Bronze | Delta Lake (`/lake/bronze/`) | 3,019 pos. / 943 est. | Réplica cruda con marca `bronze_ingested_at`. |
+| Silver | Delta Lake (`/lake/silver/`) | 3,018 pos. / 943 est. | Limpieza de centinelas AIS, deduplicación y validación (1 registro descartado). |
+| Gold | Delta Lake (`/lake/gold/enriched_events`) | 3,018 eventos | Cruce con 5 catálogos CSV (202 enriquecidos completos, 2,816 solo posición). |
+| Consumo | DuckDB (`scripts/analytics_queries.py`) | 100% de Gold | Consultas analíticas sin clúster Spark activo. |
+
+### Pendiente para las siguientes etapas
+
+Interfaz visual / web de consumo de datos en tiempo real e histórico y cierre de la Etapa 5.
