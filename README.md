@@ -945,6 +945,72 @@ uv run python scripts/analytics_queries.py
 | Gold | Delta Lake (`/lake/gold/enriched_events`) | 3,018 eventos | Cruce con 5 catálogos CSV (202 enriquecidos completos, 2,816 solo posición). |
 | Consumo | DuckDB (`scripts/analytics_queries.py`) | 100% de Gold | Consultas analíticas sin clúster Spark activo. |
 
-### Pendiente para las siguientes etapas
+## 9. Interfaz visual interactiva — Streamlit (Etapa 5 — Parte 2)
 
-Interfaz visual / web de consumo de datos en tiempo real e histórico y cierre de la Etapa 5.
+### 9.1 Objetivo y arquitectura
+
+Se implementó un dashboard web interactivo con **Streamlit** y **Plotly** (`dashboard/app.py`) que unifica el consumo de las dos capas de la arquitectura:
+
+- **En vivo (Cassandra — Speed Layer):** consulta `ais.vessel_latest` directamente usando las credenciales configuradas en `.env`, mostrando eventos nuevos de la sesión, fecha del último evento recibido (UTC), mapa interactivo y tabla de últimos registros con auto-refresh configurable.
+- **Histórico / Analítica (Delta Lake Gold + DuckDB — Batch Layer):** lee `data/lake/gold/` mediante DuckDB sin necesidad de mantener Docker encendido, con filtros por zona marítima y categoría de carga, KPIs globales, mapa geográfico y gráficas de distribución.
+
+### 9.2 Ejecución de la interfaz
+
+1. **Instalar dependencias (si es la primera vez):**
+
+   ```bash
+   uv sync
+   ```
+
+2. **Iniciar el dashboard:**
+
+   ```bash
+   uv run streamlit run dashboard/app.py
+   ```
+
+3. **Abrir la interfaz:**
+
+   Abrir en el navegador la URL local indicada en terminal (por defecto **`http://localhost:8501`**).
+
+> **Nota:** La pestaña **Histórico / Analítica (Gold)** funciona al 100 % con los datos locales aunque Cassandra y Spark estén apagados.
+
+### 9.3 Control de servicios y monitoreo (En vivo y Batch)
+
+La barra lateral (**Control del Pipeline**) detecta automáticamente si los servicios están activos y permite operar el flujo desde la interfaz:
+
+- **Ingesta en vivo (AISStream → Cassandra):**
+  1. Encender Cassandra en una terminal:
+
+     ```bash
+     docker compose -f infra/cassandra/docker-compose.yml start
+     ```
+
+  2. Recargar el navegador (`F5`): el indicador **Cassandra (`:9042`)** cambiará a `ACTIVO`.
+  3. Elegir un intervalo en **Auto-refresh en vivo (seg)** (p. ej. `3` o `5` seg) y presionar **`▶ Iniciar ingesta`**.
+  4. El dashboard lanza `scripts/live_consumer.py` en segundo plano (configurado con `--duration 3600` para captura continua de hasta 1 hora) y puede detenerse en cualquier momento con **`⏹ Detener ingesta`**.
+
+- **Reprocesamiento Batch (Medallion: Bronze → Silver → Gold):**
+  1. Encender el clúster de Spark en una terminal:
+
+     ```bash
+     docker compose --env-file .env -f infra/spark/docker-compose.yml start
+     ```
+
+  2. Recargar el navegador (`F5`): el indicador **Spark Master** cambiará a `ACTIVO`.
+  3. Presionar **`🔄 Actualizar capa Gold (Spark)`** para ejecutar `spark/run_etapa4.sh`. El proceso completo tarda aproximadamente **1 a 3.5 minutos**.
+  4. **Monitoreo de Spark:** el progreso y estado de los jobs (`01-BronzeIngest`, `02-SilverTransform`, `03-GoldAnalytics`) puede seguirse en tiempo real en la Spark Web UI: **`http://localhost:8080`**.
+
+> **Nota sobre la actualización de Gold:** el pipeline de Spark reprocesa una foto (*snapshot*) actual de Cassandra en modo `overwrite` para evitar duplicados al re-ejecutar el botón durante demostraciones.
+
+### 9.4 Cierre de la interfaz y apagado de servicios
+
+Para cerrar el entorno de forma limpia y evitar procesos en segundo plano o consumo innecesario de RAM:
+
+1. **Detener la ingesta en vivo (si está activa):** en la barra lateral del dashboard, presionar **`⏹ Detener ingesta`** antes de cerrar el servidor web para evitar que `scripts/live_consumer.py` siga ejecutándose en segundo plano.
+2. **Cerrar el servidor de Streamlit:** en la terminal donde se ejecutó el dashboard, presionar **`Ctrl + C`**. La terminal devolverá el prompt normal y `http://localhost:8501` dejará de responder.
+3. **Detener los contenedores de Cassandra y Spark (opcional):** una vez cerrado Streamlit, apagar los servicios de Docker:
+
+```bash
+docker compose -f infra/cassandra/docker-compose.yml stop
+docker compose --env-file .env -f infra/spark/docker-compose.yml stop
+```
