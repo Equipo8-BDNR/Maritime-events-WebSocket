@@ -303,16 +303,21 @@ with tab_gold:
         df_traffic = df_traffic[df_traffic["cargo_category"] != "Sin datos estáticos"]
         df_routes = df_routes[df_routes["cargo_category"] != "Sin datos estáticos"]
 
-    # KPIs
-    k1, k2, k3, k4 = st.columns(4)
+    # KPIs (responden a los filtros de arriba)
+    k1, k2, k3, k4, k5, k6 = st.columns(6)
     k1.metric("Eventos Gold", f"{len(df_map):,}")
     k2.metric("Buques únicos (MMSI)", f"{df_map['mmsi'].nunique():,}")
-    k3.metric("Vel. promedio (nudos)", f"{df_map['sog'].mean():.2f}" if not df_map.empty else "0.00")
+    sog_valid = df_map["sog"].dropna()
+    en_mov = sog_valid[sog_valid >= 0.5]
+    pct_mov = len(en_mov) / len(sog_valid) * 100 if len(sog_valid) else 0.0
+    k3.metric("En movimiento", f"{pct_mov:.1f}%", help="Reportes con velocidad >= 0.5 nudos, sobre los reportes que traen velocidad.")
+    k4.metric("Mediana vel. en mov. (nudos)", f"{en_mov.median():.1f}" if len(en_mov) else "—")
+    k5.metric("Vel. máxima (nudos)", f"{sog_valid.max():.1f}" if len(sog_valid) else "—", help="Tras el filtro de Silver: velocidades > 50 nudos se anulan.")
     pct_enrich = (
         (df_map["cargo_category"] != "Sin datos estáticos").mean() * 100
         if not df_map.empty else 0.0
     )
-    k4.metric("Cobertura estática", f"{pct_enrich:.2f}%")
+    k6.metric("Cobertura estática", f"{pct_enrich:.1f}%")
 
     # Mapa histórico
     st.subheader("Mapa de posiciones históricas (enriched_events)")
