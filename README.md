@@ -762,7 +762,7 @@ Aplica reglas de calidad de datos, deduplicación y estandarización sobre los d
 
 | **Tabla Silver** | **Reglas de limpieza y transformación aplicadas** |
 |---|---|
-| `positions` | Filtrado de MMSI válidos (9 dígitos: `100000000`–`999999999`), deduplicación por `(mmsi, event_time, event_nanos)`, reemplazo de valores centinela AIS por `NULL` (`sog >= 102.3`, `cog >= 360.0`, `true_heading >= 360`, `rate_of_turn == -128`), validación de coordenadas (`lat` en `[-90, 90]`, `lon` en `[-180, 180]`) y extracción de `event_date` y `event_hour`. |
+| `positions` | Filtrado de MMSI válidos (9 dígitos: `100000000`–`999999999`), deduplicación por `(mmsi, event_time, event_nanos)`, reemplazo de valores centinela o físicamente imposibles por `NULL` (`sog > 50` nudos, que cubre el centinela AIS 102.3 y las lecturas erróneas cercanas al máximo codificable de 102.2; además `cog >= 360.0`, `true_heading >= 360`, `rate_of_turn == -128`), validación de coordenadas (`lat` en `[-90, 90]`, `lon` en `[-180, 180]`) y extracción de `event_date` y `event_hour`. |
 | `vessel_static` | Filtrado de MMSI válidos, selección del último registro por embarcación (`updated_at DESC`), limpieza de cadenas vacías en `name` y `call_sign`, validación de `imo_number > 0`, cálculo de eslora (`dim_a + dim_b`) y manga (`dim_c + dim_d`), validación de calado (`max_draught` en `(0, 30]`), normalización de texto en `destination` y validación de fecha/hora de ETA. |
 
 #### Capa Gold (`spark/jobs/03_gold_analytics.py`)
@@ -777,17 +777,17 @@ Cruza las tablas Silver con los 5 catálogos estáticos montados en `/reference`
 
 ### 7.4 Resultados de ejecución
 
-Con el conjunto de datos de muestra cargado en Cassandra (3,019 reportes de posición y 943 registros estáticos), la ejecución completa del orquestador `spark/run_etapa4.sh` produjo los siguientes resultados:
+Con la muestra `data/sample.jsonl`, las capturas previas y la ingesta en vivo cargadas en Cassandra (50,562 reportes de posición y 10,873 registros estáticos), la ejecución completa del orquestador `spark/run_etapa4.sh` produjo los siguientes resultados:
 
 | **Capa** | **Tabla Delta** | **Registros generados** | **Observaciones** |
 |---|---|---:|---|
-| **Bronze** | `position_by_vessel_day` | 3,019 | Ingesta íntegra desde Cassandra. |
-| **Bronze** | `vessel_static` | 943 | Ingesta íntegra desde Cassandra. |
-| **Silver** | `positions` | 3,018 | 1 registro descartado por coordenadas/centinela inválido. |
-| **Silver** | `vessel_static` | 943 | Embarcaciones únicas deduplicadas y normalizadas. |
-| **Gold** | `enriched_events` | 3,018 | Eventos cruzados con los 5 catálogos de referencia. |
-| **Gold** | `routes_and_destinations` | 152 | Rutas y puertos normalizados (ej. `DEHAM`, `NLRTM`). |
-| **Gold** | `cargo_traffic_summary` | 90 | Agregaciones horarias por zona marítima y tipo de carga. |
+| **Bronze** | `position_by_vessel_day` | 50,562 | Ingesta íntegra desde Cassandra. |
+| **Bronze** | `vessel_static` | 10,873 | Ingesta íntegra desde Cassandra. |
+| **Silver** | `positions` | 50,509 | 53 registros descartados (MMSI, coordenadas o duplicados inválidos). |
+| **Silver** | `vessel_static` | 10,867 | 6 registros descartados (MMSI inválido o duplicado por embarcación). |
+| **Gold** | `enriched_events` | 50,509 | Eventos de 18,053 barcos distintos cruzados con los 5 catálogos de referencia. |
+| **Gold** | `routes_and_destinations` | 4,592 | Rutas y puertos normalizados (ej. `DEHAM`, `NLRTM`). |
+| **Gold** | `cargo_traffic_summary` | 426 | Agregaciones horarias por zona marítima, bandera y tipo de carga. |
 
 > **Nota:** Los eventos cuya embarcación aún no había transmitido un mensaje estático Tipo 5 dentro de la ventana de captura se clasifican como `Sin datos estáticos`, preservando la integridad del conteo de tráfico.
 
@@ -853,97 +853,234 @@ uv run python scripts/analytics_queries.py
 
 ### 8.3 Resultados obtenidos
 
+Las consultas 1 a 4 y 6 a 7 leen `enriched_events` y cuentan **barcos únicos con `COUNT(DISTINCT mmsi)`**, de modo que un mismo barco no se cuenta varias veces por hora o por zona. La consulta 5 usa `cargo_traffic_summary` para las velocidades máximas. Resultados sobre 50,509 eventos Gold (18,053 barcos):
+
 #### 1. Principales puertos de destino homologados (UN/LOCODE)
 
 | Destino normalizado | UN/LOCODE | País | Zona marítima | Barcos únicos | Reportes |
 | --- | --- | --- | --- | ---: | ---: |
-| Port of Hamburg | DEHAM | Germany | Océano Abierto / Otras Zonas | 7 | 7 |
-| Port of Rotterdam | NLRTM | Netherlands | Mar del Norte y Canal de la Mancha | 5 | 5 |
-| Port of Antwerp-Bruges | BEANR | Belgium | Mar del Norte y Canal de la Mancha | 11 | 2 |
+| Port of Rotterdam | NLRTM | Netherlands | Mar del Norte y Canal de la Mancha | 216 | 592 |
+| Port of Hamburg | DEHAM | Germany | Océano Abierto / Otras Zonas | 118 | 472 |
+| Port of Antwerp-Bruges | BEANR | Belgium | Mar del Norte y Canal de la Mancha | 77 | 194 |
+| Port of Hamburg | DEHAM | Germany | Mar del Norte y Canal de la Mancha | 13 | 43 |
+| Port of Los Angeles | USLAX | United States | Costa Oeste EE.UU. (California) | 11 | 29 |
+| Port of Rotterdam | NLRTM | Netherlands | Océano Abierto / Otras Zonas | 10 | 16 |
+| Port of New York and New Jersey | USNYC | United States | Océano Abierto / Otras Zonas | 8 | 23 |
+| Port of Antwerp-Bruges | BEANR | Belgium | Océano Abierto / Otras Zonas | 5 | 12 |
+| Port of Singapore | SGSIN | Singapore | Océano Abierto / Otras Zonas | 4 | 11 |
+| Port of Houston | USHOU | United States | Golfo de México y Caribe Norte | 4 | 9 |
+
+**Observación:** Rotterdam, Hamburgo y Amberes concentran el tráfico con destino homologado, lo que refleja la densidad del eje Mar del Norte. Solo se homologan los 15 puertos del catálogo, por lo que otros destinos quedan fuera de este conteo.
 
 #### 2. Características físicas y velocidad promedio por zona y categoría
 
 | Zona marítima | Categoría | Eslora prom. (m) | Calado prom. (m) | Vel. prom. (nudos) | Barcos únicos |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Mar del Norte y Canal de la Mancha | No especificado | 79.09 | 3.54 | 0.73 | 23 |
-| Mar del Norte y Canal de la Mancha | Carga | 98.76 | 3.59 | 1.22 | 17 |
-| Océano Abierto / Otras Zonas | Servicio y Remolque | 20.92 | 3.72 | 1.40 | 14 |
-| Océano Abierto / Otras Zonas | Carga | 132.08 | 5.81 | 1.40 | 13 |
-| Mar del Norte y Canal de la Mancha | Servicio y Remolque | 29.65 | 5.21 | 0.00 | 11 |
-| Mar Mediterráneo y Estrecho de Gibraltar | Recreo y Vela | 55.94 | 3.58 | 0.00 | 10 |
-| Mar del Norte y Canal de la Mancha | Tanquero | 89.11 | 3.96 | 4.49 | 10 |
-| Mar Mediterráneo y Estrecho de Gibraltar | Carga | 227.40 | 8.38 | 3.50 | 5 |
-| Mar Mediterráneo y Estrecho de Gibraltar | Pasajeros | 225.00 | 6.73 | 7.05 | 4 |
+| Océano Abierto / Otras Zonas | Sin datos estáticos | — | — | 3.18 | 4,061 |
+| Mar del Norte y Canal de la Mancha | Sin datos estáticos | — | — | 2.46 | 3,800 |
+| Mar Mediterráneo y Estrecho de Gibraltar | Sin datos estáticos | — | — | 3.36 | 1,248 |
+| Mar del Norte y Canal de la Mancha | No especificado | 50.10 | 2.37 | 1.89 | 1,019 |
+| Mar del Norte y Canal de la Mancha | Carga | 102.50 | 3.55 | 2.94 | 908 |
+| Océano Abierto / Otras Zonas | Carga | 155.11 | 7.13 | 4.31 | 697 |
+| Océano Abierto / Otras Zonas | No especificado | 52.73 | 3.12 | 1.58 | 625 |
+| Mar del Norte y Canal de la Mancha | Pasajeros | 40.31 | 1.66 | 1.06 | 504 |
+| Océano Abierto / Otras Zonas | Servicio y Remolque | 27.15 | 4.03 | 1.31 | 497 |
+| Golfo de México y Caribe Norte | Sin datos estáticos | — | — | 1.26 | 492 |
+| Océano Abierto / Otras Zonas | Pasajeros | 61.74 | 3.13 | 3.47 | 479 |
+| Mar del Norte y Canal de la Mancha | Tanquero | 110.05 | 3.70 | 3.62 | 407 |
+| Mar del Norte y Canal de la Mancha | Servicio y Remolque | 27.47 | 3.84 | 1.06 | 343 |
+| Mar Mediterráneo y Estrecho de Gibraltar | Recreo y Vela | 45.96 | 3.06 | 0.04 | 323 |
+| Mar del Norte y Canal de la Mancha | Recreo y Vela | 27.94 | 1.52 | 0.06 | 225 |
 
-**Observación:** Las embarcaciones de Carga y Pasajeros en el Mar Mediterráneo registran las mayores dimensiones promedio del lote analizado: 227.40 m y 225.00 m de eslora, respectivamente.
+**Observación:** Eslora y calado solo existen para barcos con mensaje estático (las filas sin datos estáticos muestran `—`). Los buques de carga en océano abierto son los más grandes (155 m de eslora y 7.1 m de calado en promedio) frente a los de carga en el Mar del Norte (103 m y 3.6 m).
 
 #### 3. Distribución del tráfico por categoría de carga
 
 | Categoría | Barcos únicos | Total reportes | % de reportes |
 | --- | ---: | ---: | ---: |
-| Sin datos estáticos | 2,661 | 2,816 | 93.31% |
-| No especificado | 43 | 44 | 1.46% |
-| Carga | 39 | 41 | 1.36% |
-| Servicio y Remolque | 35 | 39 | 1.29% |
-| Pasajeros | 27 | 30 | 0.99% |
-| Tanquero | 14 | 16 | 0.53% |
-| Recreo y Vela | 15 | 16 | 0.53% |
-| Pesca | 14 | 14 | 0.46% |
-| Militar y Oficial | 2 | 2 | 0.07% |
+| Sin datos estáticos | 10,137 | 26,397 | 52.26% |
+| No especificado | 1,877 | 5,900 | 11.68% |
+| Carga | 1,840 | 4,911 | 9.72% |
+| Pasajeros | 1,107 | 4,062 | 8.04% |
+| Servicio y Remolque | 1,059 | 3,664 | 7.25% |
+| Tanquero | 724 | 1,946 | 3.85% |
+| Recreo y Vela | 757 | 1,629 | 3.23% |
+| Pesca | 413 | 1,602 | 3.17% |
+| Búsqueda y Rescate | 106 | 312 | 0.62% |
+| Militar y Oficial | 33 | 86 | 0.17% |
+
+**Observación:** Sin contar `Sin datos estáticos` ni `No especificado`, Carga y Pasajeros son las categorías con más reportes (9.72 % y 8.04 %).
 
 #### 4. Zonas marítimas y banderas con mayor tráfico
 
 | País de bandera (MID) | Zona marítima | Barcos únicos | Total reportes |
 | --- | --- | ---: | ---: |
-| Desconocido | Mar del Norte y Canal de la Mancha | 1,143 | 1,212 |
-| Desconocido | Océano Abierto / Otras Zonas | 1,033 | 1,097 |
-| Desconocido | Mar Mediterráneo y Estrecho de Gibraltar | 272 | 283 |
-| Desconocido | Golfo de México y Caribe Norte | 129 | 137 |
-| Netherlands | Mar del Norte y Canal de la Mancha | 44 | 47 |
-| Desconocido | Estrecho de Malaca y Singapur | 41 | 42 |
-| Desconocido | Costa Oeste EE.UU. (California) | 36 | 38 |
-| United States | Océano Abierto / Otras Zonas | 13 | 14 |
+| Desconocido | Mar del Norte y Canal de la Mancha | 3,800 | 10,792 |
+| Desconocido | Océano Abierto / Otras Zonas | 4,061 | 10,379 |
+| Netherlands | Mar del Norte y Canal de la Mancha | 1,956 | 6,486 |
+| Desconocido | Mar Mediterráneo y Estrecho de Gibraltar | 1,248 | 2,848 |
+| Otro / No catalogado | Océano Abierto / Otras Zonas | 827 | 2,463 |
+| Otro / No catalogado | Mar del Norte y Canal de la Mancha | 641 | 1,897 |
+| United States | Océano Abierto / Otras Zonas | 426 | 1,457 |
+| Otro / No catalogado | Mar Mediterráneo y Estrecho de Gibraltar | 545 | 1,298 |
+| Germany | Océano Abierto / Otras Zonas | 313 | 1,193 |
+| Desconocido | Golfo de México y Caribe Norte | 492 | 1,116 |
+
+**Observación:** `Desconocido` coincide con los barcos sin mensaje estático (la bandera se asigna en el cruce con datos estáticos), y `Otro / No catalogado` son MID que no están en el catálogo de 52 países. Entre las banderas identificadas destacan Países Bajos, Estados Unidos y Alemania.
 
 #### 5. Velocidades promedio y máximas destacadas
 
 | Zona marítima | Categoría | Vel. promedio (nudos) | Vel. máxima (nudos) |
 | --- | --- | ---: | ---: |
-| Océano Abierto / Otras Zonas | Sin datos estáticos | 2.79 | 28.7 |
-| Mar del Norte y Canal de la Mancha | Sin datos estáticos | 2.06 | 28.3 |
-| Mar Mediterráneo y Estrecho de Gibraltar | Pasajeros | 9.40 | 22.9 |
-| Océano Abierto / Otras Zonas | Pasajeros | 4.76 | 18.6 |
-| Costa Oeste EE.UU. (California) | Pasajeros | 17.60 | 17.6 |
-| Mar del Norte y Canal de la Mancha | Tanquero | 5.26 | 14.4 |
-| Océano Abierto / Otras Zonas | Pesca | 5.49 | 12.7 |
+| Océano Abierto / Otras Zonas | Sin datos estáticos | 3.18 | 37.7 |
+| Mar Mediterráneo y Estrecho de Gibraltar | No especificado | 1.06 | 37.7 |
+| Mar Mediterráneo y Estrecho de Gibraltar | Sin datos estáticos | 3.36 | 37.6 |
+| Océano Abierto / Otras Zonas | No especificado | 1.48 | 33.4 |
+| Mar del Norte y Canal de la Mancha | No especificado | 1.66 | 33.2 |
+| Mar del Norte y Canal de la Mancha | Sin datos estáticos | 2.46 | 32.8 |
+| Costa Oeste EE.UU. (California) | No especificado | 0.73 | 28.9 |
+| Mar Mediterráneo y Estrecho de Gibraltar | Pasajeros | 4.41 | 28.3 |
+| Mar del Norte y Canal de la Mancha | Servicio y Remolque | 0.57 | 28.2 |
+| Océano Abierto / Otras Zonas | Pasajeros | 3.89 | 28.0 |
+| Costa Oeste EE.UU. (California) | Sin datos estáticos | 1.96 | 27.9 |
+| Estrecho de Malaca y Singapur | Sin datos estáticos | 4.33 | 27.2 |
+| Océano Abierto / Otras Zonas | Servicio y Remolque | 0.88 | 25.2 |
+| Mar del Norte y Canal de la Mancha | Pasajeros | 4.10 | 24.2 |
+| Océano Abierto / Otras Zonas | Carga | 3.63 | 21.5 |
+
+**Observación:** Las velocidades promedio bajas son consistentes con que muchos reportes provienen de barcos amarrados, fondeados o maniobrando. Antes de añadir el filtro `sog > 50` en Silver, la velocidad máxima llegaba a 102.2 nudos (lecturas erróneas, físicamente imposibles para un pesquero); ahora el máximo es de 37.7 nudos.
 
 #### 6. Muestra de eventos enriquecidos (`enriched_events`)
 
 | MMSI | Embarcación | Bandera | Categoría | Estado de navegación | Zona marítima | SOG (nudos) | Destino |
 | --- | --- | --- | --- | --- | --- | ---: | --- |
-| 245885000 | OL-2 DE VOLHARDING | Otro / No catalogado | Pesca | Pescando | Mar del Norte y Canal de la Mancha | 2.7 | LAUWERSOOG |
-| 255915811 | POLSTEAM INSKO | Otro / No catalogado | Carga | Fondeado | Océano Abierto / Otras Zonas | 0.0 | CA MTR |
-| 367483830 | LYNNE MORAN | United States | No especificado | Navegando a motor | Océano Abierto / Otras Zonas | 8.7 | BALTIMORE MD |
-| 211211490 | GERMAN WARSHIP | Germany | Militar y Oficial | Navegando a motor | Océano Abierto / Otras Zonas | 0.0 | Sin destino |
-| 219024194 | NH SERVER | Denmark | Servicio y Remolque | Maniobra restringida | Océano Abierto / Otras Zonas | 7.2 | FOKVI |
+| 211479640 | MONARCH COUNTESS | Germany | Pasajeros | Navegando a motor | Mar del Norte y Canal de la Mancha | 0.0 | FRCECPAPMRBUAA103092 |
+| 211546390 | STADT FUERTH | Germany | No especificado | Amarrado a muelle | Océano Abierto / Otras Zonas | 0.0 | Port of Hamburg |
+| 211818140 | ALSTER | Germany | Pasajeros | Navegando a motor | Océano Abierto / Otras Zonas | 3.5 | NOK |
+| 219332000 | DAN CISNE | Denmark | Tanquero | Fondeado | Océano Abierto / Otras Zonas | 0.1 | DK SKA |
+| 219863000 | MONACO MAERSK | Denmark | Carga | Amarrado a muelle | Mar del Norte y Canal de la Mancha | 0.0 | DEWVNDEBRV |
+| 220291000 | LARS MAERSK | Otro / No catalogado | Carga | Navegando a motor | Mar Mediterráneo y Estrecho de Gibraltar | 15.7 | ESALG GRPIR |
+
+**Observación:** El destino es texto libre escrito por la tripulación; solo se homologa cuando coincide con el catálogo de puertos. En el resto se conserva el texto limpio (por ejemplo `ESALG GRPIR`, Algeciras a El Pireo).
 
 #### 7. Cobertura de enriquecimiento estático
 
 | Estado de cobertura | Eventos | Porcentaje |
 | --- | ---: | ---: |
-| Sin datos estáticos (solo Posición) | 2,816 | 93.31% |
-| Enriquecido completo (Posición + Estático) | 202 | 6.69% |
+| Sin datos estáticos (solo Posición) | 26,397 | 52.26% |
+| Enriquecido completo (Posición + Estático) | 24,112 | 47.74% |
 
-**Observación:** La proporción de eventos `Sin datos estáticos` responde a la naturaleza del protocolo AIS: los mensajes de posición (Tipos 1/2/3) se emiten cada pocos segundos, mientras que los datos estáticos (Tipo 5) se transmiten cada 6 minutos.
+**Observación:** La proporción de eventos `Sin datos estáticos` responde a la naturaleza del protocolo AIS: los mensajes de posición (Tipos 1/2/3) se emiten cada pocos segundos, mientras que los datos estáticos (Tipo 5) se transmiten cada 6 minutos, por lo que no todos los barcos alcanzan a emitir uno dentro de la ventana de captura.
 
 ### 8.4 Trazabilidad del dato (Data Lineage)
 
-| Etapa / Capa | Almacenamiento | Volumen de muestra | Transformación aplicada |
+#### Volumen por capa
+
+| Etapa / Capa | Almacenamiento | Volumen | Transformación aplicada |
 | --- | --- | --- | --- |
-| Ingesta | Cassandra (`position_by_vessel_day` / `vessel_static`) | 3,019 pos. / 943 est. | Escritura en vivo con `LOCAL_QUORUM`. |
-| Bronze | Delta Lake (`/lake/bronze/`) | 3,019 pos. / 943 est. | Réplica cruda con marca `bronze_ingested_at`. |
-| Silver | Delta Lake (`/lake/silver/`) | 3,018 pos. / 943 est. | Limpieza de centinelas AIS, deduplicación y validación (1 registro descartado). |
-| Gold | Delta Lake (`/lake/gold/enriched_events`) | 3,018 eventos | Cruce con 5 catálogos CSV (202 enriquecidos completos, 2,816 solo posición). |
-| Consumo | DuckDB (`scripts/analytics_queries.py`) | 100% de Gold | Consultas analíticas sin clúster Spark activo. |
+| Ingesta | Cassandra (`position_by_vessel_day` / `vessel_static`) | 50,562 pos. / 10,873 est. | Escritura con `LOCAL_QUORUM`. |
+| Bronze | Delta Lake (`/lake/bronze/`) | 50,562 pos. / 10,873 est. | Réplica cruda con marca `bronze_ingested_at`. |
+| Silver | Delta Lake (`/lake/silver/`) | 50,509 pos. / 10,867 est. | Limpieza de centinelas, deduplicación y validación (53 y 6 registros descartados). |
+| Gold | Delta Lake (`/lake/gold/enriched_events`) | 50,509 eventos | Cruce con 5 catálogos CSV (24,112 enriquecidos completos, 26,397 solo posición). |
+| Consumo | DuckDB (`scripts/analytics_queries.py`) y dashboard | 100 % de Gold | Consultas analíticas sin clúster Spark activo. |
+
+#### Un evento real, de crudo a información estratégica
+
+Se sigue el buque **LARS MAERSK** (MMSI `220291000`), con 7 reportes de posición y 1 mensaje estático en la muestra:
+
+| Capa | Lo que contiene el registro | Qué cambió |
+| --- | --- | --- |
+| **Bronze** (crudo) | Posición del 2026-10-12 05:14:49 UTC: `lat 37.715888`, `lon 23.724448`, `sog 15.7`, `cog 336.9`, `nav_status 0` (código numérico), `ship_name LARS MAERSK`. Estático: `destination "ESALG > GRPIR"`, `dim_a 194`, `dim_b 72`, `dim_c 25`, `dim_d 13`, `ship_type 71`, `max_draught 12.3`. | Copia fiel de Cassandra más `bronze_ingested_at`. |
+| **Silver** (limpio) | Posición con `event_date 2026-10-12` y `event_hour 5`, sin centinelas. Estático: `length_meters 266` (194 + 72), `beam_meters 38` (25 + 13), `draught_meters 12.3`, `destination_clean "ESALG GRPIR"`, `ship_type_code 71`, `eta_valid True`. | Tipos normalizados, dimensiones calculadas a partir de las distancias a la antena, texto de destino limpiado y fecha derivada. |
+| **Gold** (enriquecido) | Un solo evento: `Carga` / `Carga (mercancía peligrosa A)`, `Navegando a motor` (código 0), zona `Mar Mediterráneo y Estrecho de Gibraltar`, `266 m × 38 m`, `sog 15.7`, destino `ESALG GRPIR`. | Cruce con catálogos: tipo de buque 71, estado de navegación 0, zona por coordenadas y combinación de posición con datos estáticos. |
+
+**Información estratégica:** de un mensaje binario con códigos numéricos se llega a un registro que dice que un portacontenedores de 266 m navega a 15.7 nudos en el Mediterráneo hacia El Pireo. Ese registro alimenta los agregados por zona y tipo de carga (consultas 2, 3 y 5) y el mapa del dashboard.
+
+### 8.5 Hallazgos e impacto
+
+1. **Concentración del tráfico en el eje Mar del Norte.** Rotterdam (216 + 10 barcos), Hamburgo (118 + 13) y Amberes (77 + 5) concentran los destinos homologados. Impacto: son los puntos donde más conviene monitorear congestión y capacidad portuaria.
+2. **Perfil de la flota por zona.** Los buques de carga en océano abierto son más grandes y profundos (155 m, 7.1 m de calado) que los del Mar del Norte (103 m, 3.6 m), lo que sugiere rutas de largo recorrido frente a tráfico costero. Impacto: permite dimensionar puertos y canales según el calado esperado.
+3. **Velocidad.** Los promedios son bajos (0.04 a 4.5 nudos) porque gran parte de los reportes son de barcos detenidos. Impacto: para estimar tiempos de tránsito hay que separar barcos en movimiento de los amarrados o fondeados.
+4. **Calidad del dato (Veracidad).** La limpieza eliminó 53 posiciones y 6 registros estáticos, y el filtro de plausibilidad `sog > 50` bajó la velocidad máxima de 102.2 a 37.7 nudos. Impacto: sin esa limpieza los promedios y máximos por zona serían engañosos.
+5. **Cobertura parcial de datos estáticos.** El 52.3 % de los eventos no tiene datos estáticos, así que bandera, tipo y dimensiones solo existen para el 47.7 %. Impacto: las métricas por categoría y bandera describen la flota identificada, no el total.
+6. **Lectura económica y fiscal.** La bandera, la regulación de emisiones y la concentración en puertos explican dinero y obligaciones fiscales; se desarrollan en la sección 8.7.
+
+### 8.6 Limitaciones y mejoras
+
+- **Bandera `Desconocido`:** se asigna solo cuando existe mensaje estático, aunque el MID se podría derivar del MMSI de cada posición. Derivarlo directamente reduciría los `Desconocido`.
+- **Catálogo MID incompleto:** solo contiene 52 países. Por ejemplo, el MID 220 (Dinamarca) no está, por eso LARS MAERSK aparece como `Otro / No catalogado`.
+- **Destinos:** el catálogo cubre 15 puertos y el destino es texto libre, así que muchos destinos no se homologan.
+- **Muestra:** los resultados provienen de la muestra y las capturas cargadas en Cassandra, no de una captura continua.
+
+### 8.7 Análisis económico y fiscal (consultas 8 a 12)
+
+El script `scripts/economic_insights.py` convierte el Gold en indicadores económicos. Se ejecuta con `uv run python scripts/economic_insights.py` y trabaja **por barco** (último reporte de cada MMSI).
+
+**Definiciones y supuestos**
+- **Flota comercial:** barcos `Carga` y `Tanquero` con datos estáticos (2,564 barcos).
+- **Bandera:** se deriva de los 3 primeros dígitos del MMSI (MID) con una tabla propia más amplia que el catálogo CSV. Un **registro abierto** (bandera de conveniencia) es el de un país que permite registrar buques de propietarios extranjeros, con costos y regulación laboral y fiscal más ligeros, según la lista de la ITF (aquí resumida a mano: Panamá, Liberia, Islas Marshall, Bahamas, Malta, Chipre, Antigua y Barbuda, entre otros).
+- **Volumen de casco:** `eslora × manga × calado`. Es un indicador de tamaño, no la capacidad de carga real.
+- **Buque grande:** eslora ≥ 120 m, como aproximación a las 5,000 toneladas de arqueo bruto (GT), que AIS no reporta.
+- **Destino UE:** puertos del catálogo (Países Bajos, Bélgica, Alemania, España) o un código UN/LOCODE de un país de la UE reconocido en el texto del destino.
+
+#### 8. Flota comercial por tipo de registro de bandera
+
+| Tipo de registro | Barcos | % de barcos | Eslora prom. (m) | % del volumen de casco |
+| --- | ---: | ---: | ---: | ---: |
+| Registro tradicional | 1,680 | 65.5% | 113.6 | 43.5% |
+| Registro abierto | 711 | 27.7% | 178.8 | 50.3% |
+| Otros / no catalogado | 173 | 6.7% | 135.3 | 6.2% |
+
+**Lectura:** los registros abiertos son el 27.7 % de los barcos comerciales, pero concentran el **50.3 % del volumen de casco**. Sus buques son mucho más grandes (179 m frente a 114 m en promedio). El registro "tradicional" incluye 755 barcos neerlandeses de 90 m en promedio (barcazas y buques costeros de Rotterdam), por eso comparar por volumen es más justo que por número.
+
+#### 9. Principales banderas de la flota comercial
+
+| Bandera | Registro | Barcos | % de barcos | Eslora prom. (m) |
+| --- | --- | ---: | ---: | ---: |
+| Países Bajos | Registro tradicional | 755 | 29.4% | 89.5 |
+| Otras banderas | Otros / no catalogado | 173 | 6.7% | 135.3 |
+| Liberia | Registro abierto | 172 | 6.7% | 225.2 |
+| Islas Marshall | Registro abierto | 124 | 4.8% | 200.9 |
+| Alemania | Registro tradicional | 117 | 4.6% | 93.7 |
+| Malta | Registro abierto | 111 | 4.3% | 181.5 |
+| Bélgica | Registro tradicional | 109 | 4.3% | 106.1 |
+| Panamá | Registro abierto | 100 | 3.9% | 181.2 |
+| Singapur | Registro tradicional | 99 | 3.9% | 216.9 |
+| Noruega | Registro tradicional | 78 | 3.0% | 83.8 |
+| Antigua y Barbuda | Registro abierto | 58 | 2.3% | 104.4 |
+| Chipre | Registro abierto | 57 | 2.2% | 120.8 |
+
+**Lectura:** Liberia, Islas Marshall y Panamá, tres de los mayores registros del mundo según UNCTAD, aportan los buques de mayor tamaño de la muestra (Liberia 225 m, Islas Marshall 201 m). Que la bandera no coincida con la nacionalidad del dueño es una decisión fiscal y regulatoria del armador: estos registros suelen ofrecer tarifas bajas y regímenes de impuesto por tonelaje en lugar del impuesto sobre la renta corporativo habitual. Los datos AIS muestran dónde navegan los buques, pero no dónde se pagan los impuestos.
+
+#### 10. Buques grandes con destino a puertos de la UE: ¿la regulación depende de la bandera?
+
+| Bandera del buque | Barcos | % de barcos | De ellos, registro abierto |
+| --- | ---: | ---: | ---: |
+| Bandera de fuera de la UE | 230 | 64.1% | 139 |
+| Bandera de la UE | 129 | 35.9% | 52 |
+
+**Lectura:** de los 359 buques comerciales grandes con destino a puertos de la UE, el **64.1 % no tiene bandera de la UE** y el **53.2 % (191)** navega bajo registro abierto. Desde enero de 2024 el **Sistema de Comercio de Emisiones de la UE (EU ETS)** cubre los buques de carga y pasajeros de 5,000 GT o más que tocan puertos del Espacio Económico Europeo, **sin importar su bandera**: 100 % de las emisiones entre puertos de la UE y dentro de puerto, y 50 % de los viajes que empiezan o terminan fuera. Las emisiones de 2024 se cubren al 40 %, las de 2025 al 70 % y desde las de 2026 al 100 %. La bandera de conveniencia ayuda con impuestos y trámites, pero no evita el costo del carbono al llegar a Europa (fuente: Comisión Europea y EMSA).
+
+#### 11. Concentración de capacidad en los puertos homologados
+
+| Puerto | Barcos | % de barcos | Volumen de casco (M m³) | % del volumen |
+| --- | ---: | ---: | ---: | ---: |
+| Port of Rotterdam | 106 | 49.1% | 2.7 | 30.2% |
+| Port of Antwerp-Bruges | 52 | 24.1% | 1.4 | 15.6% |
+| Port of Hamburg | 31 | 14.4% | 1.7 | 19.3% |
+| Port of Los Angeles | 7 | 3.2% | 1.2 | 13.4% |
+| Port of New York and New Jersey | 5 | 2.3% | 0.5 | 5.3% |
+| Port of Singapore | 5 | 2.3% | 0.5 | 5.5% |
+| Port of Houston | 4 | 1.9% | 0.3 | 3.8% |
+| Port of Algeciras | 3 | 1.4% | 0.1 | 1.4% |
+
+**Lectura:** Rotterdam, Amberes y Hamburgo reciben el **87.6 % de los buques comerciales** con destino homologado y el **65.1 % del volumen de casco**. Los Ángeles tiene solo 7 barcos pero 13.4 % del volumen: buques muy grandes (unas 7 veces el volumen medio por barco que los que van a Rotterdam). Esto refleja la cobertura de las antenas (sesgo hacia Europa), no solo el comercio real.
+
+#### 12. Velocidad de crucero y combustible
+
+En buques comerciales grandes navegando a 10 nudos o más (693 reportes), la velocidad mediana es **12.4 nudos**, el percentil 90 es 16.4 nudos y el 28.9 % de los reportes va a 14 nudos o más. Con la regla física del cubo (el consumo de combustible por día crece con la velocidad al cubo), bajar **un nudo** desde la mediana ahorra aproximadamente **22.3 % de combustible por día** y 15.5 % por milla recorrida. Con el costo del carbono del EU ETS, ese ahorro vale doble: menos combustible y menos derechos de emisión.
+
+**Limitaciones del análisis económico:** la muestra viene de antenas AISStream con fuerte cobertura en Europa, así que no representa a la flota mundial; el volumen de casco y la eslora ≥ 120 m son aproximaciones; y la lista de registros abiertos está resumida. Conclusiones para esta muestra, no estadística global.
 
 ## 9. Interfaz visual interactiva — Streamlit (Etapa 5 — Parte 2)
 

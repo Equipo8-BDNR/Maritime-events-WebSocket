@@ -64,7 +64,7 @@ def clean_positions(spark: SparkSession):
         )
         .withColumn(
             "sog",
-            when((col("sog") < 0.0) | (col("sog") >= 102.3), None).otherwise(
+            when((col("sog") < 0.0) | (col("sog") > 50.0), None).otherwise(
                 col("sog").cast("double")
             ),
         )

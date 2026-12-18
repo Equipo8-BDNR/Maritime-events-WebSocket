@@ -28,9 +28,9 @@ run_query(
         dest_unlocode,
         dest_port_country,
         maritime_zone,
-        SUM(distinct_vessels) AS barcos_unicos,
-        SUM(position_reports) AS reportes
-    FROM delta_scan('{routes}')
+        COUNT(DISTINCT mmsi) AS barcos_unicos,
+        COUNT(*) AS reportes
+    FROM delta_scan('{enriched}')
     WHERE dest_unlocode IS NOT NULL
     GROUP BY 1, 2, 3, 4
     ORDER BY barcos_unicos DESC, reportes DESC
@@ -45,11 +45,11 @@ run_query(
     SELECT
         maritime_zone,
         cargo_category,
-        ROUND(AVG(avg_length_meters), 2) AS eslora_prom_m,
-        ROUND(AVG(avg_draught_meters), 2) AS calado_prom_m,
-        ROUND(AVG(avg_speed_knots), 2) AS velocidad_prom_nudos,
-        SUM(distinct_vessels) AS barcos_unicos
-    FROM delta_scan('{routes}')
+        ROUND(AVG(length_meters), 2) AS eslora_prom_m,
+        ROUND(AVG(draught_meters), 2) AS calado_prom_m,
+        ROUND(AVG(sog), 2) AS velocidad_prom_nudos,
+        COUNT(DISTINCT mmsi) AS barcos_unicos
+    FROM delta_scan('{enriched}')
     GROUP BY 1, 2
     ORDER BY barcos_unicos DESC
     LIMIT 15;
@@ -62,10 +62,10 @@ run_query(
     f"""
     SELECT
         cargo_category,
-        SUM(distinct_vessels) AS barcos_unicos,
-        SUM(total_reports) AS total_reportes,
-        ROUND(100.0 * SUM(total_reports) / (SELECT SUM(total_reports) FROM delta_scan('{traffic}')), 2) AS pct_reportes
-    FROM delta_scan('{traffic}')
+        COUNT(DISTINCT mmsi) AS barcos_unicos,
+        COUNT(*) AS total_reportes,
+        ROUND(100.0 * COUNT(*) / SUM(COUNT(*)) OVER (), 2) AS pct_reportes
+    FROM delta_scan('{enriched}')
     GROUP BY 1
     ORDER BY total_reportes DESC;
     """
@@ -78,9 +78,9 @@ run_query(
     SELECT
         flag_country,
         maritime_zone,
-        SUM(distinct_vessels) AS barcos_unicos,
-        SUM(total_reports) AS total_reportes
-    FROM delta_scan('{traffic}')
+        COUNT(DISTINCT mmsi) AS barcos_unicos,
+        COUNT(*) AS total_reportes
+    FROM delta_scan('{enriched}')
     GROUP BY 1, 2
     ORDER BY total_reportes DESC
     LIMIT 10;

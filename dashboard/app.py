@@ -66,6 +66,20 @@ def load_gold_tables():
     return enriched, routes, traffic
 
 
+CATEGORY_COLORS = {
+    "Sin datos estáticos": "black",
+    "No especificado": "#2ca02c",
+    "Carga": "#d62728",
+    "Pasajeros": "#ff7f0e",
+    "Servicio y Remolque": "#9467bd",
+    "Tanquero": "#8c564b",
+    "Recreo y Vela": "#bcbd22",
+    "Pesca": "#e377c2",
+    "Búsqueda y Rescate": "#ffd700",
+    "Militar y Oficial": "#7f7f7f",
+}
+
+
 def fetch_live_vessels(limit: int = 500) -> pd.DataFrame:
     from cassandra.auth import PlainTextAuthProvider
     from cassandra.cluster import Cluster
@@ -183,7 +197,7 @@ with tab_live:
         st.code("docker compose -f infra/cassandra/docker-compose.yml start", language="bash")
     else:
         try:
-            df_live = fetch_live_vessels(limit=500)
+            df_live = fetch_live_vessels(limit=50000)
 
             # Guardar hora de inicio de sesión para detectar eventos nuevos reales
             if "live_session_start" not in st.session_state:
@@ -201,20 +215,30 @@ with tab_live:
                 if pd.notna(max_ts):
                     last_event_str = max_ts.strftime("%Y-%m-%d %H:%M:%S")
                 new_events_count = int((ts >= st.session_state.live_session_start).sum())
+                df_live = df_live.assign(event_time=ts).sort_values("event_time", ascending=False)
+                df_live["estado"] = (
+                    df_live["event_time"] >= st.session_state.live_session_start
+                ).map({True: "Nuevo en esta sesión", False: "Previo"})
 
             c1, c2, c3, c4 = st.columns(4)
             c1.metric("Eventos nuevos (sesión)", f"{new_events_count:,}")
             c2.metric("Último evento (UTC)", last_event_str)
-            c3.metric("Muestra en mapa", f"{len(df_live):,}")
+            c3.metric("Barcos en Cassandra", f"{len(df_live):,}")
             c4.metric("Stream local", "ACTIVO" if is_ingestor_running() else "EN ESPERA")
 
             if not df_live.empty and {"latitude", "longitude"}.issubset(df_live.columns):
-                map_live = df_live.dropna(subset=["latitude", "longitude"])
+                map_live = df_live.head(500).dropna(subset=["latitude", "longitude"])
                 if not map_live.empty:
+                    st.caption(
+                        "Mapa con los 500 barcos de actividad más reciente. "
+                        "Negro: dato previo a esta sesión. Rojo: llegó durante esta sesión."
+                    )
                     fig_live = px.scatter_map(
                         map_live,
                         lat="latitude",
                         lon="longitude",
+                        color="estado" if "estado" in map_live.columns else None,
+                        color_discrete_map={"Previo": "black", "Nuevo en esta sesión": "red"},
                         hover_name="mmsi" if "mmsi" in map_live.columns else None,
                         hover_data=[c for c in ["name", "sog", "cog", "nav_status", "updated_at"] if c in map_live.columns],
                         zoom=1.5,
@@ -299,6 +323,7 @@ with tab_gold:
             lat="latitude",
             lon="longitude",
             color="cargo_category",
+            color_discrete_map=CATEGORY_COLORS,
             hover_name="vessel_name",
             hover_data=["mmsi", "flag_country", "nav_status_label", "sog", "normalized_destination"],
             zoom=1.5,
@@ -333,18 +358,31 @@ with tab_gold:
 
     with g_right:
         st.subheader("Distribución por tipo de carga")
-        if not df_traffic.empty:
+        df_cat = traffic.copy()
+        if zona_sel != "Todas":
+            df_cat = df_cat[df_cat["maritime_zone"] == zona_sel]
+        if solo_estaticos:
+            df_cat = df_cat[df_cat["cargo_category"] != "Sin datos estáticos"]
+        if not df_cat.empty:
             tc = (
-                df_traffic.groupby("cargo_category", as_index=False)["total_reports"]
+                df_cat.groupby("cargo_category", as_index=False)["total_reports"]
                 .sum()
-                .sort_values("total_reports", ascending=False)
+                .sort_values("total_reports", ascending=True)
+            )
+            tc["pct"] = (100 * tc["total_reports"] / tc["total_reports"].sum()).round(1)
+            tc["etiqueta"] = tc["pct"].astype(str) + " %"
+            tc["resaltar"] = tc["cargo_category"].map(
+                lambda c: "Seleccionada" if c == cat_sel else "Otras"
             )
             fig_c = px.bar(
-                tc, x="cargo_category", y="total_reports",
+                tc, x="total_reports", y="cargo_category", orientation="h",
+                color="resaltar", text="etiqueta",
+                color_discrete_map={"Seleccionada": "red", "Otras": "#444444"},
                 labels={"total_reports": "Reportes", "cargo_category": ""},
             )
-            fig_c.update_layout(height=360, margin={"r": 10, "t": 10, "l": 10, "b": 10})
+            fig_c.update_layout(height=360, margin={"r": 10, "t": 10, "l": 10, "b": 10}, showlegend=False)
             st.plotly_chart(fig_c, use_container_width=True)
+            st.caption("Muestra todas las categorías de la zona elegida; la categoría del filtro se resalta en rojo.")
         else:
             st.info("Sin datos de carga para estos filtros.")
 
